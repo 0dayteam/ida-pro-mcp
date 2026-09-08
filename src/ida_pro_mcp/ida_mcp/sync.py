@@ -218,29 +218,32 @@ def sync_wrapper(
                 native_timer.daemon = True
                 native_timer.start()
 
-            def profilefunc(frame, event, arg):
-                # Check request-level cancellation first (higher priority)
-                if cancel_event is not None and cancel_event.is_set():
-                    raise CancelledError("Request was cancelled")
-                # If native cancel just fired, give the tool a short grace
-                # period to format a partial response rather than racing the
-                # IDASyncError. Beyond that we still raise to bound the
-                # response time.
-                fired_at = cancel_fired_at[0]
-                if fired_at is not None and time.monotonic() < fired_at + 5.0:
-                    return
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
+            def tracefunc(frame, event, arg):
+                # Trace line events so tight Python loops are interrupted even
+                # when they do not make function calls or return to the caller.
+                if event in {"call", "line", "opcode"}:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise CancelledError("Request was cancelled")
+                    # If native cancel just fired, give the tool a short grace
+                    # period to format a partial response rather than racing
+                    # the IDASyncError. Beyond that we still raise to bound the
+                    # response time.
+                    fired_at = cancel_fired_at[0]
+                    if fired_at is not None and time.monotonic() < fired_at + 5.0:
+                        return tracefunc
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise IDASyncError(f"Tool timed out after {timeout:.2f}s")
+                return tracefunc
 
             # Expose the deadline so tool bodies can self-monitor and
             # return partial results gracefully (independent of the Timer).
             _deadline_state.deadline = deadline
-            old_profile = sys.getprofile()
-            sys.setprofile(profilefunc)
+            old_trace = sys.gettrace()
+            sys.settrace(tracefunc)
             try:
                 return ff()
             finally:
-                sys.setprofile(old_profile)
+                sys.settrace(old_trace)
                 if native_timer is not None:
                     native_timer.cancel()
                 # Sticky flag: clear unconditionally so the next tool starts

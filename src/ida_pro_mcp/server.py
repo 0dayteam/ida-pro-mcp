@@ -1,9 +1,14 @@
 import argparse
+import atexit
 import http.client
 import json
 import os
 import re
+import socket
+import subprocess
 import sys
+import threading
+import time
 import traceback
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
@@ -58,6 +63,9 @@ DEFAULT_IDA_HOST = "127.0.0.1"
 DEFAULT_IDA_PORT = 13337
 IDA_HOST = DEFAULT_IDA_HOST
 IDA_PORT = DEFAULT_IDA_PORT
+_headless_process: subprocess.Popen[bytes] | None = None
+_headless_target: tuple[str, int] | None = None
+_headless_lock = threading.Lock()
 
 mcp = McpServer("ida-pro-mcp")
 dispatch_original = mcp.registry.dispatch
@@ -124,6 +132,75 @@ def _proxy_output_download(path: str) -> tuple[int, str, list[tuple[str, str]], 
         conn.close()
 
 
+def _stop_headless_process() -> None:
+    global _headless_process, _headless_target
+    with _headless_lock:
+        process = _headless_process
+        _headless_process = None
+        _headless_target = None
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def _start_headless_process() -> tuple[str, int]:
+    global _headless_process, _headless_target
+    with _headless_lock:
+        if _headless_process is not None and _headless_process.poll() is None and _headless_target:
+            return _headless_target
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = int(sock.getsockname()[1])
+        process = subprocess.Popen(
+            [sys.executable, "-m", "ida_pro_mcp.idalib_supervisor", "--host", "127.0.0.1", "--port", str(port)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError(f"Headless IDA exited with status {process.returncode}")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    _headless_process = process
+                    _headless_target = ("127.0.0.1", port)
+                    return _headless_target
+            except OSError:
+                time.sleep(0.2)
+        process.terminate()
+        raise TimeoutError("Timed out waiting for headless IDA MCP server")
+
+
+atexit.register(_stop_headless_process)
+
+
+@mcp.tool
+def open_binary(
+    input_path: str,
+    run_auto_analysis: bool = True,
+    session_id: str | None = None,
+) -> dict[str, object]:
+    """Open a binary in a managed headless IDA session without GUI IDA."""
+    global IDA_HOST, IDA_PORT
+    try:
+        IDA_HOST, IDA_PORT = _start_headless_process()
+        result = _proxy_to_ida({
+            "jsonrpc": "2.0", "id": int(time.time() * 1000), "method": "tools/call",
+            "params": {"name": "idalib_open", "arguments": {
+                "input_path": input_path, "run_auto_analysis": run_auto_analysis,
+                "session_id": session_id,
+            }},
+        })
+        return result.get("result", result)
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
 def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse | None:
     """Dispatch JSON-RPC requests by proxying everything (except initialize/notifications) to IDA."""
     if not isinstance(request, dict):
@@ -132,9 +209,27 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
         request_obj: JsonRpcRequest = request  # type: ignore
 
     if request_obj["method"] == "initialize":
-        return dispatch_original(request)
+        response = dispatch_original(request)
+        if response and "result" in response:
+            response["result"].setdefault("capabilities", {}).setdefault("tools", {})["listChanged"] = True
+        return response
     if request_obj["method"].startswith("notifications/"):
         return dispatch_original(request)
+    if request_obj["method"] == "tools/call" and (request_obj.get("params") or {}).get("name") == "open_binary":
+        return dispatch_original(request)
+    if request_obj["method"] == "tools/list":
+        local = dispatch_original(request)
+        try:
+            remote = _proxy_to_ida(request)
+            if local and "result" in local and remote and "result" in remote:
+                local_names = {tool["name"] for tool in local["result"].get("tools", [])}
+                local["result"]["tools"] = [
+                    *[tool for tool in remote["result"].get("tools", []) if tool.get("name") not in local_names],
+                    *local["result"].get("tools", []),
+                ]
+            return local
+        except Exception:
+            return local
 
     try:
         return _proxy_to_ida(request)
