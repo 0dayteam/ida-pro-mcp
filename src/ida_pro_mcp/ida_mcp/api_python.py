@@ -22,7 +22,7 @@ import ida_xref
 import os
 
 from .rpc import tool, unsafe
-from .sync import idasync
+from .sync import idasync, tool_timeout_argument
 from .utils import parse_address, get_function
 
 # ============================================================================
@@ -112,6 +112,7 @@ _persisted_locals: dict = {}
 
 @tool
 @idasync
+@tool_timeout_argument("timeout_sec", 120.0)
 @unsafe
 def py_eval(
     code: Annotated[str, "Python code"],
@@ -119,6 +120,9 @@ def py_eval(
         bool,
         "False (default): reuse the locals namespace from previous py_eval calls, so variables assigned earlier remain visible (Jupyter-like persistence). True: reset and start with a fresh locals namespace.",
     ] = False,
+    timeout_sec: Annotated[
+        float, "IDA execution timeout in seconds (default: 10, maximum: 120)"
+    ] = 10.0,
 ) -> PythonExecResult:
     """Execute Python in IDA context and return result/stdout/stderr.
 

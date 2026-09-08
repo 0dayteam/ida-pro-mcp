@@ -1,6 +1,8 @@
 import logging
 import queue
 import functools
+import inspect
+import math
 import os
 import sys
 import threading
@@ -257,6 +259,32 @@ def sync_wrapper(
     return _sync_wrapper(ff, keep_batch=keep_batch)
 
 
+def tool_timeout_argument(name: str, maximum_seconds: float):
+    def decorator(func):
+        func.__ida_mcp_timeout_argument__ = name, maximum_seconds
+        return func
+    return decorator
+
+
+def _timeout_for_call(f, args, kwargs):
+    metadata = getattr(f, "__ida_mcp_timeout_argument__", None)
+    if metadata is None:
+        return _normalize_timeout(getattr(f, "__ida_mcp_timeout_sec__", None))
+    name, maximum = metadata
+    bound = inspect.signature(f).bind(*args, **kwargs)
+    bound.apply_defaults()
+    value = bound.arguments[name]
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be a number greater than 0 and at most {maximum:g} seconds")
+    try:
+        value = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} must be a number greater than 0 and at most {maximum:g} seconds") from error
+    if not math.isfinite(value) or not 0 < value <= maximum:
+        raise ValueError(f"{name} must be greater than 0 and at most {maximum:g} seconds")
+    return value
+
+
 def idasync(f):
     """Run the function on the IDA main thread in write mode.
 
@@ -270,9 +298,7 @@ def idasync(f):
     def wrapper(*args, **kwargs):
         ff = functools.partial(f, *args, **kwargs)
         ff.__name__ = f.__name__
-        timeout_override = _normalize_timeout(
-            getattr(f, "__ida_mcp_timeout_sec__", None)
-        )
+        timeout_override = _timeout_for_call(f, args, kwargs)
         keep_batch = bool(getattr(f, "__ida_mcp_keep_batch__", False))
 
         pump = get_pump()

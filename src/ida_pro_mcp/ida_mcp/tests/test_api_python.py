@@ -63,6 +63,14 @@ def test_py_eval_has_access_to_ida_modules_and_helpers():
     assert result["result"] == "('0x0', 'main')"
 
 
+@test(binary="crackme03.elf")
+def test_py_eval_interrupts_tight_python_loop():
+    """py_eval stops a tight Python loop at its configured deadline."""
+    result = py_eval("while True:\n    pass", timeout_sec=0.1)
+    assert result["result"] == ""
+    assert "Tool timed out after 0.10s" in result["stderr"]
+
+
 @test()
 def test_py_eval_exception_goes_to_stderr():
     """py_eval returns traceback text in stderr when code raises an exception."""
