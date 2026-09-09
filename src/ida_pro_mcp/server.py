@@ -193,7 +193,7 @@ def open_binary(
             "jsonrpc": "2.0", "id": int(time.time() * 1000), "method": "tools/call",
             "params": {"name": "idb_open", "arguments": {
                 "input_path": input_path, "run_auto_analysis": run_auto_analysis,
-                "session_id": session_id,
+                "preferred_session_id": session_id or "",
             }},
         })
         return result.get("result", result)
