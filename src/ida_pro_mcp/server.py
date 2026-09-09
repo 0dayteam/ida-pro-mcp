@@ -191,7 +191,7 @@ def open_binary(
         IDA_HOST, IDA_PORT = _start_headless_process()
         result = _proxy_to_ida({
             "jsonrpc": "2.0", "id": int(time.time() * 1000), "method": "tools/call",
-            "params": {"name": "idalib_open", "arguments": {
+            "params": {"name": "idb_open", "arguments": {
                 "input_path": input_path, "run_auto_analysis": run_auto_analysis,
                 "session_id": session_id,
             }},
