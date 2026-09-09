@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import traceback
-from typing import TYPE_CHECKING
+from typing import BinaryIO, TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
 if TYPE_CHECKING:
@@ -32,6 +32,11 @@ else:
     from zeromcp.jsonrpc import JsonRpcRequest, JsonRpcResponse
 
     sys.path.pop(0)
+
+try:
+    from .idalib_supervisor import IdalibOpenResult
+except ImportError:
+    from idalib_supervisor import IdalibOpenResult
 
 try:
     from .installer import (
@@ -67,7 +72,27 @@ _headless_process: subprocess.Popen[bytes] | None = None
 _headless_target: tuple[str, int] | None = None
 _headless_lock = threading.Lock()
 
-mcp = McpServer("ida-pro-mcp")
+class ProxyMcpServer(McpServer):
+    """Send catalog changes on the same serial stdio stream as responses."""
+
+    _catalog_stdout: BinaryIO | None = None
+
+    def stdio(self, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None):
+        self._catalog_stdout = stdout if stdout is not None else sys.stdout.buffer
+        try:
+            return super().stdio(stdin=stdin, stdout=self._catalog_stdout)
+        finally:
+            self._catalog_stdout = None
+
+    def notify_tools_changed(self) -> None:
+        if self._catalog_stdout is not None and self.get_current_transport_session_id() == "stdio:default":
+            self._catalog_stdout.write(
+                b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
+            )
+            self._catalog_stdout.flush()
+
+
+mcp = ProxyMcpServer("ida-pro-mcp")
 dispatch_original = mcp.registry.dispatch
 
 _OUTPUT_PATH_RE = re.compile(r"^/output/([a-f0-9-]+)\.(\w+)$")
@@ -159,7 +184,7 @@ def _start_headless_process() -> tuple[str, int]:
             [sys.executable, "-m", "ida_pro_mcp.idalib_supervisor", "--host", "127.0.0.1", "--port", str(port)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=None,
         )
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
@@ -184,8 +209,8 @@ def open_binary(
     input_path: str,
     run_auto_analysis: bool = True,
     session_id: str | None = None,
-) -> dict[str, object]:
-    """Open a binary in a managed headless IDA session without GUI IDA."""
+) -> IdalibOpenResult:
+    """Open a binary headlessly. Pass session.session_id as database to analysis tools."""
     global IDA_HOST, IDA_PORT
     try:
         IDA_HOST, IDA_PORT = _start_headless_process()
@@ -199,15 +224,18 @@ def open_binary(
         tool_result = result.get("result", result)
         if isinstance(tool_result, dict):
             structured = tool_result.get("structuredContent")
-            if isinstance(structured, dict):
-                return structured
             if tool_result.get("isError"):
                 content = tool_result.get("content", [])
                 message = content[0].get("text", "Headless IDA tool failed") if content else "Headless IDA tool failed"
                 return {"success": False, "error": message}
-        return {"success": False, "error": "Invalid response from headless IDA"}
+        if not isinstance(tool_result, dict) or not isinstance(structured, dict):
+            return {"success": False, "error": f"Invalid response from headless IDA: {result}"}
     except Exception as e:
+        traceback.print_exc(file=sys.stderr)
         return {"success": False, "error": str(e)}
+    if structured.get("success") is True:
+        mcp.notify_tools_changed()
+    return structured
 
 
 def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse | None:
@@ -220,7 +248,7 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
     if request_obj["method"] == "initialize":
         response = dispatch_original(request)
         if response and "result" in response:
-            response["result"].setdefault("capabilities", {}).setdefault("tools", {})["listChanged"] = True
+            response["result"].setdefault("capabilities", {}).setdefault("tools", {})["listChanged"] = mcp.get_current_transport_session_id() == "stdio:default"
         return response
     if request_obj["method"].startswith("notifications/"):
         return dispatch_original(request)
@@ -237,7 +265,8 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
                     *local["result"].get("tools", []),
                 ]
             return local
-        except Exception:
+        except Exception as error:
+            print(f"[MCP] Backend tool catalog unavailable: {error}", file=sys.stderr)
             return local
 
     try:

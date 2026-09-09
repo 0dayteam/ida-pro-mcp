@@ -33,6 +33,10 @@ htmlcov/
 scalene-profile.json
 .omp/
 
+# Explicit real-client regression tests
+!tests/e2e/
+!tests/e2e/open_binary.py
+
 # MCP config
 .mcp.json
 

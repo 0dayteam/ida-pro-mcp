@@ -208,6 +208,26 @@ hit them for an idle interval.
 
 _Note_: The `idalib` feature was contributed by [Willi Ballenthin](https://github.com/williballenthin).
 
+## Headless opening through the regular proxy
+
+The regular `ida-pro-mcp` stdio server exposes `open_binary(input_path, run_auto_analysis=true, session_id=null)` before GUI IDA is running. It starts an idalib supervisor and returns the structured `idb_open` result. After opening, pass `session.session_id` as the `database` argument to analysis tools such as `lookup_funcs` and `decompile`.
+
+Set `IDADIR` in the MCP server's configured environment to the local licensed IDA installation directory. Setting it only in a terminal test leaves GUI-launched MCP clients without that environment. Reload the client's MCP configuration after changing it.
+
+The stdio proxy sends `notifications/tools/list_changed` after a successful open. Clients then refresh `tools/list` to discover the analysis tools. HTTP clients can request `tools/list` explicitly.
+
+### Real-client regression test
+
+`tests/e2e/open_binary.py` launches the command and environment from `~/.pi/agent/mcp.json`; `IDA_MCP_E2E_CONFIG` selects a different config. It checks both error and success results against the advertised schemas using the official MCP client, then performs health, symbol lookup, and decompilation calls. The expected symbol address comes from `readelf`.
+
+Run the test explicitly with an ELF file and one of its exported functions:
+
+```sh
+env IDA_MCP_E2E_BINARY=/absolute/path/library.so IDA_MCP_E2E_SYMBOL=JNI_OnLoad uv run --frozen python -m unittest discover -s tests/e2e -p open_binary.py -v
+```
+
+IDA may create an `.i64` next to the input file. The worker follows the supervisor's persistent-worker lifetime policy.
+
 ## Headless idalib Session Model
 
 `idalib-mcp` is a supervisor that keeps each open database in its own idalib worker process. Workers register themselves in a host-local discovery directory and outlive the supervisor that spawned them; any subsequent supervisor that wants the same path adopts the running worker. A worker self-exits when no request has hit it for its idle TTL (default 1 hour). Call `idb_close` to release a worker eagerly (freeing a slot toward `--max-workers`), adopted GUI/worker instances are detached rather than killed.
