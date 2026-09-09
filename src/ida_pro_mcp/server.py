@@ -196,7 +196,16 @@ def open_binary(
                 "preferred_session_id": session_id or "",
             }},
         })
-        return result.get("result", result)
+        tool_result = result.get("result", result)
+        if isinstance(tool_result, dict):
+            structured = tool_result.get("structuredContent")
+            if isinstance(structured, dict):
+                return structured
+            if tool_result.get("isError"):
+                content = tool_result.get("content", [])
+                message = content[0].get("text", "Headless IDA tool failed") if content else "Headless IDA tool failed"
+                return {"success": False, "error": message}
+        return {"success": False, "error": "Invalid response from headless IDA"}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
