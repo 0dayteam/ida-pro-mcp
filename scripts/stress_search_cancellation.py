@@ -19,8 +19,7 @@ Usage:
     python3 scripts/stress_search_cancellation.py --url http://127.0.0.1:13337/mcp
     python3 scripts/stress_search_cancellation.py --phases 0,3,5    # subset
 
-Spawned mode passes --unsafe automatically so py_eval is available; the script
-uses py_eval to override the server-side tool timeout via IDA_MCP_TOOL_TIMEOUT_SEC
+Spawned mode uses py_eval to override the server-side tool timeout via IDA_MCP_TOOL_TIMEOUT_SEC
 so we can exercise cancellation without waiting for the 60s default.
 """
 
@@ -66,7 +65,7 @@ def _free_port() -> int:
 
 def spawn_idalib(binary: Path, *, port: int | None = None,
                  boot_timeout: float = 600.0) -> tuple[subprocess.Popen, str]:
-    """Spawn `uv run idalib-mcp --unsafe --port=<p> <binary>` and wait until
+    """Spawn `uv run idalib-mcp --port=<p> <binary>` and wait until
     it is ready to serve. Returns (proc, url). Auto-killed at exit.
 
     Boot timeout is generous because idalib has to run auto-analysis on the
@@ -76,11 +75,11 @@ def spawn_idalib(binary: Path, *, port: int | None = None,
         raise FileNotFoundError(binary)
     port = port or _free_port()
     url = f"http://127.0.0.1:{port}/mcp"
-    print(f"  spawning: uv run idalib-mcp --unsafe --port={port} {binary}")
+    print(f"  spawning: uv run idalib-mcp --port={port} {binary}")
     log_path = Path(f"/tmp/stress_idalib_{port}.log")
     log = open(log_path, "wb")
     proc = subprocess.Popen(
-        ["uv", "run", "idalib-mcp", "--unsafe", "--port", str(port), str(binary)],
+        ["uv", "run", "idalib-mcp", "--port", str(port), str(binary)],
         stdout=log, stderr=subprocess.STDOUT,
         # Own process group so we can SIGTERM the whole tree on exit.
         preexec_fn=os.setsid if hasattr(os, "setsid") else None,
@@ -459,7 +458,7 @@ PHASES = {
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--spawn", type=Path, default=None,
-                   help="Path to a binary or .i64. Spawns its own idalib-mcp --unsafe "
+                   help="Path to a binary or .i64. Spawns its own idalib-mcp "
                         "on a free port for isolation. Overrides --url/--database.")
     p.add_argument("--boot-timeout", type=float, default=900.0,
                    help="Seconds to wait for spawned idalib to finish analysis (default 900)")

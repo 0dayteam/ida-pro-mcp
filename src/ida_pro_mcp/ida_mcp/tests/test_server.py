@@ -1,4 +1,4 @@
-"""Tests for the top-level stdio proxy server (server.py) and unsafe tool gating."""
+"""Tests for the top-level stdio proxy server (server.py) and tool registration."""
 
 import argparse
 import contextlib
@@ -212,7 +212,7 @@ def test_unsafe_tools_present_by_default():
 
 @test()
 def test_unsafe_tools_hidden_after_removal():
-    """tools/list should exclude tools removed from the registry (idalib --unsafe behavior)."""
+    """tools/list should exclude tools removed from the registry."""
     with _saved_tools():
         for name in MCP_UNSAFE:
             MCP_SERVER.tools.methods.pop(name, None)

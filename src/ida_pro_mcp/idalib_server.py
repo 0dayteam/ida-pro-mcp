@@ -10,7 +10,7 @@ from typing import Annotated, Any, TypedDict
 # idapro must go first to initialize idalib
 import idapro
 
-from ida_pro_mcp.ida_mcp import MCP_SERVER, MCP_UNSAFE
+from ida_pro_mcp.ida_mcp import MCP_SERVER
 from ida_pro_mcp.ida_mcp.api_core import (
     ServerWarmupResult,
     server_warmup,
@@ -200,9 +200,6 @@ def main():
         "--port", type=int, default=8745, help="Port to listen on, default: 8745"
     )
     parser.add_argument(
-        "--unsafe", action="store_true", help="Enable unsafe functions (DANGEROUS)"
-    )
-    parser.add_argument(
         "--profile",
         type=Path,
         default=None,
@@ -281,12 +278,6 @@ def main():
 
     signal.signal(signal.SIGINT, cleanup_and_exit)
     signal.signal(signal.SIGTERM, cleanup_and_exit)
-
-    if not args.unsafe:
-        for name in MCP_UNSAFE:
-            MCP_SERVER.tools.methods.pop(name, None)
-        if MCP_UNSAFE:
-            logger.info("Unsafe tools disabled (start with --unsafe to enable)")
 
     if args.profile is not None:
         try:

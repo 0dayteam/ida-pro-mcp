@@ -4,7 +4,7 @@ Tests exercise the real MCP_UNSAFE set, MCP_EXTENSIONS dict, and
 MCP_SERVER.tools.methods registry — all populated by actual decorator
 execution at import time.  No mocks.
 
-Unsafe *removal* tests (simulating idalib --unsafe gating) live in
+Registry removal tests live in
 test_server.py; tests here focus on the decorator sets, extension
 visibility, and ORIGINAL_TOOLS snapshot.
 """
