@@ -85,9 +85,9 @@ class ProxyMcpServer(McpServer):
             self._catalog_stdout = None
 
     def notify_tools_changed(self) -> None:
-        if self._catalog_stdout is not None and self.get_current_transport_session_id() == "stdio:default":
+        if self._catalog_stdout is not None:
             self._catalog_stdout.write(
-                b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
+                b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}\n'
             )
             self._catalog_stdout.flush()
 
@@ -248,7 +248,7 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
     if request_obj["method"] == "initialize":
         response = dispatch_original(request)
         if response and "result" in response:
-            response["result"].setdefault("capabilities", {}).setdefault("tools", {})["listChanged"] = mcp.get_current_transport_session_id() == "stdio:default"
+            response["result"].setdefault("capabilities", {}).setdefault("tools", {})["listChanged"] = True
         return response
     if request_obj["method"].startswith("notifications/"):
         return dispatch_original(request)
@@ -257,6 +257,7 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
     if request_obj["method"] == "tools/list":
         local = dispatch_original(request)
         try:
+            _start_headless_process()
             remote = _proxy_to_ida(request)
             if local and "result" in local and remote and "result" in remote:
                 local_names = {tool["name"] for tool in local["result"].get("tools", [])}

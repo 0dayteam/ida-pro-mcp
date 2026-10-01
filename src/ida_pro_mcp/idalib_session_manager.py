@@ -5,6 +5,7 @@ name the session they want to operate on explicitly via `activate_session`;
 there is no implicit "current session" or transport-context binding.
 """
 
+import os
 import uuid
 import threading
 import logging
@@ -172,7 +173,12 @@ class IDASessionManager:
     def _activate_database_path(self, input_path: str, run_auto_analysis: bool) -> None:
         self._close_active_database()
 
-        if idapro.open_database(input_path, run_auto_analysis=run_auto_analysis):
+        database_args = os.environ.get("IDA_OPEN_DATABASE_ARGS") or None
+        if idapro.open_database(
+            input_path,
+            run_auto_analysis=run_auto_analysis,
+            args=database_args,
+        ):
             raise RuntimeError(f"Failed to open database: {input_path}")
 
     def _close_active_database(self) -> None:

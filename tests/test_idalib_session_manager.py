@@ -19,7 +19,7 @@ class _FakeIdapro(types.ModuleType):
         super().__init__("idapro")
         self.events: list[tuple] = []
 
-    def open_database(self, path, run_auto_analysis=False):
+    def open_database(self, path, run_auto_analysis=False, args=None):
         self.events.append(("open", path))
         return 0  # 0 == success; the manager treats a truthy return as failure
 

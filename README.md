@@ -212,9 +212,9 @@ _Note_: The `idalib` feature was contributed by [Willi Ballenthin](https://githu
 
 The regular `ida-pro-mcp` stdio server exposes `open_binary(input_path, run_auto_analysis=true, session_id=null)` before GUI IDA is running. It starts an idalib supervisor and returns the structured `idb_open` result. After opening, pass `session.session_id` as the `database` argument to analysis tools such as `lookup_funcs` and `decompile`.
 
-Set `IDADIR` in the MCP server's configured environment to the local licensed IDA installation directory. Setting it only in a terminal test leaves GUI-launched MCP clients without that environment. Reload the client's MCP configuration after changing it.
+Set `IDADIR` in the MCP server's configured environment to the local licensed IDA installation directory. Setting it only in a terminal test leaves GUI-launched MCP clients without that environment. `LUMINA_TLS=false` and `IDA_OPEN_DATABASE_ARGS` are inherited by the idalib worker; `IDA_OPEN_DATABASE_ARGS` is passed to `idapro.open_database` as IDA command-line arguments, including a private Lumina server (`-Olumina:host=...`). Reload the client's MCP configuration after changing it.
 
-The stdio proxy sends `notifications/tools/list_changed` after a successful open. Clients then refresh `tools/list` to discover the analysis tools. HTTP clients can request `tools/list` explicitly.
+The stdio proxy starts the idalib supervisor on the first `tools/list`, so analysis tools are in that catalog. It also sends `notifications/tools/list_changed` after a successful open, and `initialize` advertises `tools.listChanged`. HTTP clients can request `tools/list` explicitly.
 
 ### Real-client regression test
 
