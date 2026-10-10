@@ -64,6 +64,9 @@ except ImportError:
 
         sys.path.pop(0)
 
+from ida_pro_mcp import __version__
+from ida_pro_mcp.call_deadlines import eval_call_timeout, PROXY_RESPONSE_GRACE_SEC
+
 DEFAULT_IDA_HOST = "127.0.0.1"
 DEFAULT_IDA_PORT = 13337
 IDA_HOST = DEFAULT_IDA_HOST
@@ -122,12 +125,15 @@ def _get_proxy_request_headers() -> dict[str, str]:
 
 def _proxy_to_ida(payload: bytes | str | dict) -> dict:
     """Send a JSON-RPC request to the configured IDA instance and return the response."""
+    request = payload if isinstance(payload, dict) else json.loads(payload)
+    eval_timeout = eval_call_timeout(request)
     if isinstance(payload, dict):
         payload = json.dumps(payload)
     if isinstance(payload, str):
         payload = payload.encode("utf-8")
 
-    conn = http.client.HTTPConnection(IDA_HOST, IDA_PORT, timeout=30)
+    timeout = max(30, eval_timeout + PROXY_RESPONSE_GRACE_SEC) if eval_timeout is not None else 30
+    conn = http.client.HTTPConnection(IDA_HOST, IDA_PORT, timeout=timeout)
     try:
         conn.request(
             "POST",
@@ -383,6 +389,7 @@ def main():
     global IDA_HOST, IDA_PORT
 
     parser = argparse.ArgumentParser(description="IDA Pro MCP Server")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--install",
         nargs="?",

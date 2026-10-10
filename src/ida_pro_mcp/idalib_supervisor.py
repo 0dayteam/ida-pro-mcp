@@ -23,9 +23,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 from typing import Annotated, Any, TypedDict
 
+
+from ida_pro_mcp import __version__
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +191,8 @@ class WorkerSession:
     pid: int | None = None
     last_warmup: dict[str, Any] | None = None
     unresponsive_since: float | None = None
+    call_lock: Lock = field(default_factory=Lock, repr=False)
+    preexisting_parts: set[Path] = field(default_factory=set, repr=False)
 
     def to_dict(self) -> IdalibSessionInfo:
         return {
@@ -925,6 +929,7 @@ class IdalibSupervisor:
             owned=True,
             pid=worker.process.pid if worker.process is not None else None,
             last_warmup=opened.get("warmup") if isinstance(opened, dict) else None,
+            preexisting_parts=preexisting_parts,
         )
         with self._lock:
             existing = self.path_to_session.get(self._path_key(resolved))
@@ -1365,50 +1370,9 @@ def _handle_tools_list(request_obj: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_tools_call(request_obj: dict[str, Any]) -> dict[str, Any] | None:
-    sup = _require_supervisor()
-    params = request_obj.get("params") or {}
-    tool_name = params.get("name", "")
-    request_id = request_obj.get("id")
+    from .supervisor_tool_calls import handle_tools_call
 
-    if tool_name in IDB_MANAGEMENT_TOOLS:
-        return _original_dispatch(request_obj)
-
-    arguments = copy.deepcopy(params.get("arguments") or {})
-    database = arguments.pop(_DATABASE_ARG, None)
-    if not isinstance(database, str) or not database:
-        return _jsonrpc_result(
-            request_id,
-            _call_tool_result({"error": _DATABASE_REQUIRED_ERROR}, is_error=True),
-        )
-    try:
-        session = sup.resolve_session(database)
-    except Exception as e:
-        return _jsonrpc_result(request_id, _call_tool_result({"error": str(e)}, is_error=True))
-
-    forwarded = copy.deepcopy(request_obj)
-    forwarded.setdefault("params", {})["arguments"] = arguments
-    try:
-        return sup._worker_rpc(
-            session, forwarded, timeout=WORKER_CALL_TIMEOUT_SEC or None
-        )
-    except socket.timeout:
-        return _jsonrpc_result(
-            request_id,
-            _call_tool_result(
-                {
-                    "error": (
-                        f"Worker for session '{database}' did not respond within "
-                        f"{WORKER_CALL_TIMEOUT_SEC:.0f}s; it is still busy with an "
-                        f"earlier call. The session is kept open — retry later or "
-                        f"raise IDA_MCP_WORKER_CALL_TIMEOUT."
-                    ),
-                    "busy": True,
-                },
-                is_error=True,
-            ),
-        )
-    except Exception as e:
-        return _jsonrpc_result(request_id, _call_tool_result({"error": str(e)}, is_error=True))
+    return handle_tools_call(sys.modules[__name__], request_obj)
 
 
 def _handle_resources_list(request_obj: dict[str, Any]) -> dict[str, Any]:
@@ -1467,6 +1431,7 @@ def dispatch_supervisor(request: dict | str | bytes | bytearray) -> dict | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="MCP supervisor for IDA Pro via idalib")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--verbose", "-v", action="store_true", help="Show debug messages")
     parser.add_argument("--stdio", action="store_true", help="Serve MCP over stdio instead of HTTP")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="HTTP host, default: 127.0.0.1")

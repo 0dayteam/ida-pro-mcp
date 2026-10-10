@@ -380,7 +380,7 @@ http://127.0.0.1:13337/mcp?ext=dbg
 
 ## Advanced Analysis Operations
 
-- `py_eval(code)`: Execute arbitrary Python code in IDA context (returns dict with result/stdout/stderr, supports Jupyter-style evaluation).
+- `py_eval(code, timeout_sec=10)`: Execute Python in IDA context (returns result/stdout/stderr, supports Jupyter-style evaluation). The execution timeout accepts values up to 120 seconds. Headless supervisor calls enforce an independent response deadline of `timeout_sec + 6` seconds, even when a native SDK call holds the Python GIL. An unresponsive owned worker is killed and its session is removed; unsaved database changes are lost. Reopen the binary explicitly before further analysis. Adopted instances and GUI processes are never killed automatically. Concurrent analysis calls to the same session return a busy error instead of queuing.
 - `analyze_funcs(addrs)`: Comprehensive function analysis (decompilation, assembly, xrefs, callees, callers, strings, constants, basic blocks).
 
 ## Pattern Matching & Search
