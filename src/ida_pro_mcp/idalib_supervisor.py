@@ -1023,6 +1023,7 @@ class IdalibSupervisor:
             owned=True,
             pid=worker.process.pid if worker.process is not None else None,
             last_warmup=opened.get("warmup") if isinstance(opened, dict) else None,
+            preexisting_parts=preexisting_parts,
         )
         with self._lock:
             current = self.sessions.get(session.session_id)
