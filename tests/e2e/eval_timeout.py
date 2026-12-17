@@ -14,7 +14,7 @@ from pathlib import Path
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
-from _server import proxy_parameters
+from _server import close_private_database, proxy_parameters
 
 
 class EvalTimeoutE2E(unittest.IsolatedAsyncioTestCase):
@@ -26,10 +26,10 @@ class EvalTimeoutE2E(unittest.IsolatedAsyncioTestCase):
             async with stdio_client(proxy_parameters(Path(directory))) as (read, write):
                 async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=90)) as client:
                     await client.initialize()
-                    opened = await client.call_tool("open_binary", {"input_path": str(binary)})
-                    self.assertTrue(opened.structuredContent.get("success"), opened)
-                    database = opened.structuredContent["session"]["session_id"]
-                    try:
+                    async with close_private_database(client, binary):
+                        opened = await client.call_tool("open_binary", {"input_path": str(binary)})
+                        self.assertTrue(opened.structuredContent.get("success"), opened)
+                        database = opened.structuredContent["session"]["session_id"]
                         # Also cover the previously ignored >30s eval override.
                         slow = await client.call_tool("py_eval", {
                             "database": database, "code": "import time; time.sleep(31); 42", "timeout_sec": 40,
@@ -56,8 +56,6 @@ class EvalTimeoutE2E(unittest.IsolatedAsyncioTestCase):
                         database = reopened.structuredContent["session"]["session_id"]
                         healthy = await client.call_tool("py_eval", {"database": database, "code": "40 + 2"})
                         self.assertEqual(healthy.structuredContent, {"result": "42", "stdout": "", "stderr": ""})
-                    finally:
-                        await client.call_tool("idb_close", {"database": database, "save": False})
 
 
 if __name__ == "__main__":

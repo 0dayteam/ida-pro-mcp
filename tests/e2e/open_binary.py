@@ -19,7 +19,7 @@ from jsonschema import Draft202012Validator
 from mcp import ClientSession, types
 from mcp.client.stdio import stdio_client
 
-from _server import proxy_parameters
+from _server import close_private_database, proxy_parameters
 
 
 class OpenBinaryE2E(unittest.IsolatedAsyncioTestCase):
@@ -62,43 +62,44 @@ class OpenBinaryE2E(unittest.IsolatedAsyncioTestCase):
                 validator.validate(error_result.structuredContent)
                 self.assertEqual(error_result.structuredContent["error"], f"Input file not found: {missing}")
 
-                result = await client.call_tool("open_binary", {
-                    "input_path": str(binary),
-                    "run_auto_analysis": True,
-                    "session_id": "ida-mcp-e2e",
-                })
-                validator.validate(result.structuredContent)
-                opened = result.structuredContent
-                self.assertFalse(result.isError, opened)
-                self.assertTrue(opened.get("success"), opened)
-                database = opened["session"]["session_id"]
-                self.assertEqual(Path(opened["session"]["input_path"]).resolve(), binary)
-                print(json.dumps({"event": "binary_opened", "session": opened["session"], "warmup": opened["warmup"]}), flush=True)
+                async with close_private_database(client, binary):
+                    result = await client.call_tool("open_binary", {
+                        "input_path": str(binary),
+                        "run_auto_analysis": True,
+                        "session_id": "ida-mcp-e2e",
+                    })
+                    validator.validate(result.structuredContent)
+                    opened = result.structuredContent
+                    self.assertFalse(result.isError, opened)
+                    self.assertTrue(opened.get("success"), opened)
+                    database = opened["session"]["session_id"]
+                    self.assertEqual(Path(opened["session"]["input_path"]).resolve(), binary)
+                    print(json.dumps({"event": "binary_opened", "session": opened["session"], "warmup": opened["warmup"]}), flush=True)
 
-                await asyncio.wait_for(catalog_changed.wait(), timeout=2)
-                tools = {t.name: t for t in (await client.list_tools()).tools}
-                for name in ("decompile", "server_health"):
-                    self.assertIn(name, tools)
+                    await asyncio.wait_for(catalog_changed.wait(), timeout=2)
+                    tools = {t.name: t for t in (await client.list_tools()).tools}
+                    for name in ("decompile", "server_health"):
+                        self.assertIn(name, tools)
 
-                health = await client.call_tool("server_health", {"database": database})
-                Draft202012Validator(tools["server_health"].outputSchema).validate(health.structuredContent)
-                self.assertFalse(health.isError, health)
-                self.assertEqual(health.structuredContent["module"], binary.name)
-                self.assertTrue(health.structuredContent["auto_analysis_ready"], health)
+                    health = await client.call_tool("server_health", {"database": database})
+                    Draft202012Validator(tools["server_health"].outputSchema).validate(health.structuredContent)
+                    self.assertFalse(health.isError, health)
+                    self.assertEqual(health.structuredContent["module"], binary.name)
+                    self.assertTrue(health.structuredContent["auto_analysis_ready"], health)
 
-                lookup = await client.call_tool("lookup_funcs", {"queries": symbol, "database": database})
-                Draft202012Validator(tools["lookup_funcs"].outputSchema).validate(lookup.structuredContent)
-                self.assertFalse(lookup.isError, lookup)
-                item = lookup.structuredContent["result"][0]
-                self.assertIsNone(item["error"], item)
-                self.assertEqual(int(item["fn"]["addr"], 16), expected_address)
+                    lookup = await client.call_tool("lookup_funcs", {"queries": symbol, "database": database})
+                    Draft202012Validator(tools["lookup_funcs"].outputSchema).validate(lookup.structuredContent)
+                    self.assertFalse(lookup.isError, lookup)
+                    item = lookup.structuredContent["result"][0]
+                    self.assertIsNone(item["error"], item)
+                    self.assertEqual(int(item["fn"]["addr"], 16), expected_address)
 
-                decompiled = await client.call_tool("decompile", {"addr": symbol, "database": database})
-                Draft202012Validator(tools["decompile"].outputSchema).validate(decompiled.structuredContent)
-                self.assertFalse(decompiled.isError, decompiled)
-                self.assertNotIn("error", decompiled.structuredContent)
-                self.assertIn(symbol, decompiled.structuredContent["code"])
-                print(json.dumps({"event": "analysis_verified", "lookup": item, "decompile": decompiled.structuredContent}), flush=True)
+                    decompiled = await client.call_tool("decompile", {"addr": symbol, "database": database})
+                    Draft202012Validator(tools["decompile"].outputSchema).validate(decompiled.structuredContent)
+                    self.assertFalse(decompiled.isError, decompiled)
+                    self.assertNotIn("error", decompiled.structuredContent)
+                    self.assertIn(symbol, decompiled.structuredContent["code"])
+                    print(json.dumps({"event": "analysis_verified", "lookup": item, "decompile": decompiled.structuredContent}), flush=True)
 
 
 if __name__ == "__main__":
