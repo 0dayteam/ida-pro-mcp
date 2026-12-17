@@ -274,12 +274,13 @@ def _get_merged_tools_response(
     }
 
     local_result = dispatch_original(request_obj)
+    target = (IDA_HOST, IDA_PORT)
     try:
-        target = (IDA_HOST, IDA_PORT)
         if target == _headless_target or (
             not _ida_rpc_selected and target == (DEFAULT_IDA_HOST, DEFAULT_IDA_PORT)
         ):
-            IDA_HOST, IDA_PORT = _start_headless_process()
+            target = _start_headless_process()
+            IDA_HOST, IDA_PORT = target
         ida_result = _proxy_to_ida(request_obj)
         if (
             local_result and "result" in local_result
@@ -292,8 +293,10 @@ def _get_merged_tools_response(
                 if tool.get("name") not in local_tool_names
             ]
             local_result["result"]["tools"] = ida_tools + local_tools
-    except Exception as error:
-        print(f"[MCP] Backend tool catalog unavailable: {error}", file=sys.stderr)
+    except Exception:
+        host, port = target
+        print(f"[MCP] Backend tool catalog unavailable at {host}:{port}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
 
     return local_result
 
