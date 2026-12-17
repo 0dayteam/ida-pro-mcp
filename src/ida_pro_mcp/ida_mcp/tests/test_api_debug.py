@@ -562,8 +562,8 @@ def test_dbg_attach_reports_attached_state():
     try:
         try:
             api_debug.dbg_attach(1234)
-        except IDAError as exc:
-            assert str(exc) == "Failed to attach to process 1234"
+        except IDAError:
+            assert api_debug.dbg_status() == {"state": "not_running"}
         else:
             raise AssertionError("IDA's cancelled attach must fail")
 
