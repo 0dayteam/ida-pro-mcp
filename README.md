@@ -221,17 +221,25 @@ Set `IDADIR` in the MCP server's configured environment to the local licensed ID
 
 The stdio proxy starts the idalib supervisor on the first `tools/list`, so analysis tools are in that catalog. It also sends `notifications/tools/list_changed` after a successful open, and `initialize` advertises `tools.listChanged`. HTTP clients can request `tools/list` explicitly.
 
-### Real-client regression test
+### Real-client regression tests
 
-`tests/e2e/open_binary.py` launches the command and environment from `~/.pi/agent/mcp.json`; `IDA_MCP_E2E_CONFIG` selects a different config. It checks both error and success results against the advertised schemas using the official MCP client, then performs health, symbol lookup, and decompilation calls. The expected symbol address comes from `readelf`.
+`tests/e2e/` contains explicit regression tests that drive the stdio proxy with the official MCP client. `tests/e2e/_server.py` starts the checkout proxy with `python -m ida_pro_mcp.server` in a temporary work directory under `tests/e2e-work-*`. It inherits `IDADIR` from the environment, sets `HOME` and `APPDATA` to the temporary directory so IDA instance discovery starts empty, and defaults `IDAUSR` to the local `~/.idapro` for the IDA license and settings. `IDA_MCP_E2E_CONFIG` selects a different MCP config instead and launches the `mcpServers.ida-pro-mcp` command, arguments, environment, and working directory from that file; the configured proxy must run without a running GUI IDA.
 
-Run the test explicitly with an ELF file and one of its exported functions:
+`tests/e2e/open_binary.py` copies an ELF fixture, defaulting to `tests/crackme03.elf`, into the work directory and reads the expected address of a defined function (default `main`) with `readelf --wide --syms`. It validates the `open_binary` error and success results against the advertised `outputSchema`, checks that `idb_list` starts empty, then uses the returned session ID for `server_health`, `lookup_funcs`, and `decompile`. The first `tools/list` must include `open_binary`, `idb_list`, and `lookup_funcs`; `tools/list_changed` adds `decompile` and `server_health` after a successful open.
+
+`tests/e2e/eval_timeout.py` checks eval timeouts on a private copy of `tests/crackme03.elf`, including a 31-second call, a timeout, a native call that retains the GIL, and reopening the binary after the worker terminates.
+
+`tests/e2e/explicit_ida_rpc.py` runs a stub IDA RPC backend on `127.0.0.1:13337`, the default IDA RPC port, and starts the proxy with `--ida-rpc http://127.0.0.1:13337`. The first `tools/list` returns `open_binary` and the stub backend's tool.
+
+Run each test explicitly:
 
 ```sh
-env IDA_MCP_E2E_BINARY=/absolute/path/library.so IDA_MCP_E2E_SYMBOL=JNI_OnLoad uv run --frozen python -m unittest discover -s tests/e2e -p open_binary.py -v
+env IDADIR=/path/to/ida uv run --frozen python tests/e2e/open_binary.py
+env IDADIR=/path/to/ida uv run --frozen python tests/e2e/eval_timeout.py
+uv run --frozen python tests/e2e/explicit_ida_rpc.py
 ```
 
-IDA may create an `.i64` next to the input file. The worker follows the supervisor's persistent-worker lifetime policy.
+`IDA_MCP_E2E_BINARY` selects a different ELF fixture for `open_binary.py`, and `IDA_MCP_E2E_SYMBOL` selects another defined function in it. `open_binary.py` and `eval_timeout.py` remove their temporary work directories, including any `.i64` files IDA creates, after the run. Workers follow the supervisor's persistent-worker lifetime policy.
 
 ## Headless idalib Session Model
 
