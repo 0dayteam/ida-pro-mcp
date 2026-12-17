@@ -68,15 +68,8 @@ from ida_pro_mcp import __version__
 from ida_pro_mcp.call_deadlines import eval_call_timeout, PROXY_RESPONSE_GRACE_SEC
 
 
-class ProxyToolInfo(TypedDict, total=False):
-    name: str
-    description: str
-    inputSchema: dict[str, Any]
-    outputSchema: dict[str, Any]
-
-
 class ProxyToolsListResult(TypedDict):
-    tools: list[ProxyToolInfo]
+    tools: list[dict[str, Any]]
     total: int
     active_host: str
     active_port: int
