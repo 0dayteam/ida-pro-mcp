@@ -290,13 +290,14 @@ The bundled Codex plugin forwards the runtime's `IDA_MCP_*` configuration variab
 - Capacity and lifecycle: `IDA_MCP_MAX_WORKERS`, `IDA_MCP_OPEN_TIMEOUT`, `IDA_MCP_WEDGED_GRACE_SEC`, `IDA_MCP_WORKER_CALL_TIMEOUT`.
 - Health probes: `IDA_MCP_HEALTH_TCP_TIMEOUT`, `IDA_MCP_HEALTH_RPC_TIMEOUT`, `IDA_MCP_HEALTH_RETRIES`, `IDA_MCP_HEALTH_RETRY_BACKOFF`.
 - Worker behavior: `IDA_MCP_TOOL_TIMEOUT_SEC`, `IDA_MCP_ANALYSIS_PROMPT`, `IDA_MCP_URL`.
+- Output previews: `IDA_MCP_OUTPUT_LIMIT_MAX_CHARS`.
 - Request logging: `IDA_MCP_LOG_REQUESTS`, `IDA_MCP_LOG_SKIP_METHODS`.
 
 ## Output Size Limiting
 
-`IDA_MCP_OUTPUT_LIMIT_MAX_CHARS` sets the maximum length in characters of a tool result's JSON `structuredContent`. An unset variable or `0` disables truncation, which is the default.
+`IDA_MCP_OUTPUT_LIMIT_MAX_CHARS` sets the character threshold for replacing a tool result's JSON-encoded `structuredContent` with a preview. An unset variable or `0` disables truncation, which is the default.
 
-When a result exceeds the limit, the server returns a truncated preview that still validates against the tool's `outputSchema`, together with a `download_hint`. `_meta.ida_mcp` carries `output_id`, `total_chars`, and `download_url`. The server keeps the full result in memory and serves it at `/output/<output_id>.json`; `IDA_MCP_URL` sets the base URL used in the hint (default `http://127.0.0.1:13337`).
+When the full result exceeds the threshold, the server returns a preview and a `download_hint`. The preview has a separate target of 40,000 JSON-encoded characters and can exceed the configured threshold. `_meta.ida_mcp` carries `output_id`, `total_chars`, and `download_url`. The server keeps the full result in memory and serves it at `/output/<output_id>.json`; `IDA_MCP_URL` sets the base URL used in the hint (default `http://127.0.0.1:13337`).
 
 ## MCP Resources
 
