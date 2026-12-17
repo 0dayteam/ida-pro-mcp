@@ -71,6 +71,7 @@ DEFAULT_IDA_HOST = "127.0.0.1"
 DEFAULT_IDA_PORT = 13337
 IDA_HOST = DEFAULT_IDA_HOST
 IDA_PORT = DEFAULT_IDA_PORT
+_ida_rpc_selected = False
 _headless_process: subprocess.Popen[bytes] | None = None
 _headless_target: tuple[str, int] | None = None
 _headless_lock = threading.Lock()
@@ -246,6 +247,7 @@ def open_binary(
 
 def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse | None:
     """Dispatch JSON-RPC requests by proxying everything (except initialize/notifications) to IDA."""
+    global IDA_HOST, IDA_PORT
     if not isinstance(request, dict):
         request_obj: JsonRpcRequest = json.loads(request)
     else:
@@ -263,7 +265,11 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
     if request_obj["method"] == "tools/list":
         local = dispatch_original(request)
         try:
-            _start_headless_process()
+            target = (IDA_HOST, IDA_PORT)
+            if target == _headless_target or (
+                not _ida_rpc_selected and target == (DEFAULT_IDA_HOST, DEFAULT_IDA_PORT)
+            ):
+                IDA_HOST, IDA_PORT = _start_headless_process()
             remote = _proxy_to_ida(request)
             if local and "result" in local and remote and "result" in remote:
                 local_names = {tool["name"] for tool in local["result"].get("tools", [])}
@@ -336,7 +342,7 @@ DEFAULT_IDA_RPC = f"http://{IDA_HOST}:{IDA_PORT}"
 
 def _resolve_ida_rpc(args) -> None:
     """Resolve the IDA RPC target: explicit --ida-rpc, or auto-discovery."""
-    global IDA_HOST, IDA_PORT
+    global IDA_HOST, IDA_PORT, _ida_rpc_selected
 
     if args.ida_rpc is not None:
         # Explicit --ida-rpc: use directly (backwards compatible)
@@ -345,6 +351,7 @@ def _resolve_ida_rpc(args) -> None:
             raise Exception(f"Invalid IDA RPC server: {args.ida_rpc}")
         IDA_HOST = ida_rpc.hostname
         IDA_PORT = ida_rpc.port
+        _ida_rpc_selected = True
 
         # Preserve ?ext= query param so proxy requests include the extensions
         ext_value = parse_qs(ida_rpc.query).get("ext", [""])[0]
@@ -356,6 +363,7 @@ def _resolve_ida_rpc(args) -> None:
 
     # Auto-discover running IDA instances
     instances = discover_instances()
+    _ida_rpc_selected = bool(instances)
     if len(instances) == 0:
         print(
             f"[MCP] No IDA instances discovered, using default {IDA_HOST}:{IDA_PORT}",
