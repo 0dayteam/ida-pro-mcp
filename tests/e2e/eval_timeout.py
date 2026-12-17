@@ -1,34 +1,29 @@
 """Explicit regression: a native call retaining the GIL must not wedge MCP.
 
-Run: uv run --python 3.12 python tests/e2e/eval_timeout.py
-Uses the local ida-pro-mcp client configuration and a private fixture copy.
+Run: uv run --frozen python tests/e2e/eval_timeout.py
+Uses the checkout proxy and a private fixture copy. Set IDADIR for local IDA.
 """
 
 import json
-import os
 import shutil
 import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
+
+from _server import proxy_parameters
 
 
 class EvalTimeoutE2E(unittest.IsolatedAsyncioTestCase):
     async def test_native_timeout_and_reopen(self):
         root = Path(__file__).resolve().parents[2]
-        config = Path(os.environ.get("IDA_MCP_E2E_CONFIG", "~/.pi/agent/mcp.json")).expanduser()
-        settings = json.loads(config.read_text())["mcpServers"]["ida-pro-mcp"]
-        parameters = StdioServerParameters(
-            command=settings["command"], args=settings.get("args", []),
-            env={**os.environ, **settings.get("env", {})}, cwd=settings.get("cwd"),
-        )
-        with tempfile.TemporaryDirectory(prefix="eval-timeout-", dir=root / "tests") as directory:
+        with tempfile.TemporaryDirectory(prefix="e2e-work-", dir=root / "tests") as directory:
             binary = Path(directory) / "sample.elf"
             shutil.copyfile(root / "tests" / "crackme03.elf", binary)
-            async with stdio_client(parameters) as (read, write):
+            async with stdio_client(proxy_parameters(Path(directory))) as (read, write):
                 async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=90)) as client:
                     await client.initialize()
                     opened = await client.call_tool("open_binary", {"input_path": str(binary)})

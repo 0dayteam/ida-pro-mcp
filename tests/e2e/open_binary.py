@@ -1,55 +1,58 @@
-"""Explicit real-client regression test for open_binary and IDA analysis.
+"""Run explicitly: uv run --frozen python tests/e2e/open_binary.py.
 
-Run with IDA_MCP_E2E_BINARY pointing to an ELF file and
-IDA_MCP_E2E_SYMBOL naming an exported function. The server is launched using
-IDA_MCP_E2E_CONFIG (defaults to ~/.pi/agent/mcp.json), including its environment.
-No separate IDADIR override is added by this test.
+Set IDADIR for the local IDA installation. IDA_MCP_E2E_BINARY and
+IDA_MCP_E2E_SYMBOL can override the ELF fixture and function. An optional
+IDA_MCP_E2E_CONFIG must point to a proxy configured without a running GUI.
 """
 
 import asyncio
 import json
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
-from mcp import ClientSession, StdioServerParameters, types
+from mcp import ClientSession, types
 from mcp.client.stdio import stdio_client
+
+from _server import proxy_parameters
 
 
 class OpenBinaryE2E(unittest.IsolatedAsyncioTestCase):
     async def test_open_and_analyze(self):
-        binary = Path(os.environ["IDA_MCP_E2E_BINARY"]).resolve(strict=True)
-        symbol = os.environ["IDA_MCP_E2E_SYMBOL"]
+        tests_dir = Path(__file__).resolve().parents[1]
+        workdir = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="e2e-work-", dir=tests_dir)))
+        source = Path(os.environ.get("IDA_MCP_E2E_BINARY", tests_dir / "crackme03.elf")).resolve(strict=True)
+        binary = workdir / source.name
+        shutil.copyfile(source, binary)
+        symbol = os.environ.get("IDA_MCP_E2E_SYMBOL", "main")
         symbols = subprocess.check_output(
-            ["readelf", "--wide", "--dyn-syms", str(binary)], text=True
+            ["readelf", "--wide", "--syms", str(binary)], text=True
         )
         entry = next(
-            line.split() for line in symbols.splitlines()
-            if line.split() and line.split()[-1].split("@")[0] == symbol
+            fields for line in symbols.splitlines()
+            if len(fields := line.split()) >= 8 and fields[3] == "FUNC"
+            and fields[6] != "UND" and fields[7].split("@")[0] == symbol
         )
         expected_address = int(entry[1], 16)
-        config = Path(os.environ.get("IDA_MCP_E2E_CONFIG", "~/.pi/agent/mcp.json")).expanduser()
-        settings = json.loads(config.read_text())["mcpServers"]["ida-pro-mcp"]
-        parameters = StdioServerParameters(
-            command=settings["command"],
-            args=settings.get("args", []),
-            env={**os.environ, **settings.get("env", {})},
-            cwd=settings.get("cwd"),
-        )
         catalog_changed = asyncio.Event()
 
         async def on_message(message):
             if isinstance(message, types.ServerNotification) and isinstance(message.root, types.ToolListChangedNotification):
                 catalog_changed.set()
 
-        async with stdio_client(parameters) as (read, write):
+        async with stdio_client(proxy_parameters(workdir)) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=120), message_handler=on_message) as client:
                 await client.initialize()
-                catalog = await client.list_tools()
-                schema = next(t.outputSchema for t in catalog.tools if t.name == "open_binary")
+                tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                self.assertLessEqual({"open_binary", "idb_list", "lookup_funcs"}, tools.keys())
+                empty = await client.call_tool("idb_list", {})
+                self.assertEqual(empty.structuredContent["sessions"], [])
+                schema = tools["open_binary"].outputSchema
                 validator = Draft202012Validator(schema)
 
                 # Reproduce the reported string-valued error schema failure.
@@ -74,7 +77,7 @@ class OpenBinaryE2E(unittest.IsolatedAsyncioTestCase):
 
                 await asyncio.wait_for(catalog_changed.wait(), timeout=2)
                 tools = {t.name: t for t in (await client.list_tools()).tools}
-                for name in ("lookup_funcs", "decompile", "server_health"):
+                for name in ("decompile", "server_health"):
                     self.assertIn(name, tools)
 
                 health = await client.call_tool("server_health", {"database": database})

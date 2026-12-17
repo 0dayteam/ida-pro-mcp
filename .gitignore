@@ -35,9 +35,11 @@ scalene-profile.json
 
 # Explicit real-client regression tests
 !tests/e2e/
+!tests/e2e/_server.py
 !tests/e2e/open_binary.py
 !tests/e2e/eval_timeout.py
-tests/eval-timeout-*/
+!tests/e2e/explicit_ida_rpc.py
+tests/e2e-work-*/
 
 # MCP config
 .mcp.json
