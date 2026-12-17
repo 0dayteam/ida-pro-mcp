@@ -18,7 +18,11 @@ class ExplicitBackendHandler(BaseHTTPRequestHandler):
         response = json.dumps({
             "jsonrpc": "2.0",
             "id": request["id"],
-            "result": {"tools": [{"name": "explicit_backend", "inputSchema": {"type": "object"}}]},
+            "result": {"tools": [{
+                "name": "explicit_backend",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": True},
+            }]},
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -47,6 +51,8 @@ class ExplicitIdaRpcE2E(unittest.IsolatedAsyncioTestCase):
                     [tool.name for tool in tools],
                     ["open_binary", "list_tools", "explicit_backend"],
                 )
+                marker = next(tool for tool in tools if tool.name == "explicit_backend")
+                self.assertEqual(marker.annotations, types.ToolAnnotations(readOnlyHint=True))
                 result = await client.call_tool("list_tools", {})
                 catalog = result.structuredContent
                 self.assertEqual((catalog["active_host"], catalog["active_port"]), ("127.0.0.1", 13337))
