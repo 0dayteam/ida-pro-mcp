@@ -1,5 +1,8 @@
 """Tests for api_analysis API functions."""
 
+from unittest.mock import patch
+
+from .. import api_analysis, api_composite
 from ..framework import (
     test,
     skip_test,
@@ -58,7 +61,6 @@ def test_decompile_valid_function():
             "truncated": optional(bool),
             "cursor": optional(dict),
             "refs": optional(list),
-            "refs_truncated": optional(bool),
             "error": optional(str),
         },
     )
@@ -136,32 +138,28 @@ def test_decompile_include_addresses_false_strips_markers():
     assert "/*0x" not in result["code"]
 
 
-@test()
-def test_decompile_pagination():
-    """decompile enforces max_lines and advances the cursor across pages."""
-    fn_addr = get_any_function()
-    if not fn_addr:
-        skip_test("binary has no functions")
+@test(binary="crackme03.elf")
+def test_large_decompilation_is_complete_unless_paginated():
+    """The tools retain all engine output; explicit pages partition it by line."""
+    lines = ["int sample(int x) {"] + [f"  x += {i};" for i in range(5000)] + ["  return x;", "}"]
+    code = "\n".join(lines)
+    with (
+        patch.object(api_analysis, "decompile_function_safe", return_value=(code, None)),
+        patch.object(api_composite, "decompile_function_safe", return_value=(code, None)),
+    ):
+        full = decompile(CRACKME_MAIN)
+        first = decompile(CRACKME_MAIN, max_lines=5000)
+        tail = decompile(CRACKME_MAIN, offset=first["cursor"]["next"])
+        analysis = api_composite.analyze_function(CRACKME_MAIN)
 
-    full = decompile(fn_addr, max_lines=5000)
-    assert_ok(full, "code")
-    total = full["total_lines"]
-    if total < 6:
-        skip_test("function has fewer than 6 pseudocode lines")
-
-    page1 = decompile(fn_addr, max_lines=3)
-    assert_ok(page1, "code")
-    assert page1["line_count"] == 3
-    assert page1["total_lines"] == total
-    assert page1["truncated"] is True
-    assert "next" in page1["cursor"]
-    assert page1["code"] == "\n".join(full["code"].split("\n")[:3])
-
-    page2 = decompile(fn_addr, max_lines=3, offset=page1["cursor"]["next"])
-    assert_ok(page2, "code")
-    assert page2["line_count"] <= 3
-    assert page2["code"] != page1["code"]
-    assert page2["code"] == "\n".join(full["code"].split("\n")[3 : 3 + page2["line_count"]])
+    assert full["code"] == code
+    assert (full["line_count"], full["total_lines"], full["cursor"]) == (5003, 5003, {"done": True})
+    assert first["code"] == "\n".join(lines[:5000])
+    assert (first["line_count"], first["total_lines"], first["cursor"]) == (5000, 5003, {"next": 5000})
+    assert tail["code"] == "\n".join(lines[5000:])
+    assert (tail["line_count"], tail["total_lines"], tail["cursor"]) == (3, 5003, {"done": True})
+    assert_ok(analysis, "decompiled")
+    assert analysis["decompiled"] == code
 
 
 @test(binary="crackme03.elf")

@@ -12,8 +12,9 @@ import ida_funcs
 import ida_hexrays
 import ida_kernwin
 import ida_lines
-import ida_search
+import ida_name
 import ida_segment
+import ida_ua
 import idautils
 import ida_loader
 import ida_nalt
@@ -981,6 +982,117 @@ def _classify_hit_lines(
     return out
 
 
+def _normalize_search_line(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _collect_comment_lines(ea: int) -> list[SearchTextLine]:
+    out: list[SearchTextLine] = []
+    idx = 0
+    while True:
+        line = ida_lines.get_extra_cmt(ea, ida_lines.E_PREV + idx)
+        if line is None:
+            break
+        text = _normalize_search_line(ida_lines.tag_remove(line) or "")
+        if text:
+            out.append({"kind": "comment", "text": text})
+        idx += 1
+    cmt = ida_bytes.get_cmt(ea, False)
+    if cmt:
+        text = _normalize_search_line(cmt)
+        if text:
+            out.append({"kind": "comment", "text": text})
+    rcmt = ida_bytes.get_cmt(ea, True)
+    if rcmt and rcmt != cmt:
+        text = _normalize_search_line(rcmt)
+        if text:
+            out.append({"kind": "comment", "text": text})
+    idx = 0
+    while True:
+        line = ida_lines.get_extra_cmt(ea, ida_lines.E_NEXT + idx)
+        if line is None:
+            break
+        text = _normalize_search_line(ida_lines.tag_remove(line) or "")
+        if text:
+            out.append({"kind": "comment", "text": text})
+        idx += 1
+    return out
+
+
+def _collect_disasm_lines(ea: int) -> list[SearchTextLine]:
+    out: list[SearchTextLine] = []
+    flags = ida_bytes.get_flags(ea)
+    if ida_bytes.is_code(flags):
+        insn = ida_ua.insn_t()
+        if ida_ua.decode_insn(insn, ea) <= 0:
+            return out
+        parts: list[str] = []
+        mnem = _normalize_search_line(ida_ua.print_insn_mnem(ea) or "")
+        if mnem:
+            parts.append(mnem)
+        operands: list[str] = []
+        max_ops = getattr(ida_ua, "UA_MAXOP", 8)
+        for idx in range(max_ops):
+            if insn.ops[idx].type == ida_ua.o_void:
+                break
+            operand = _normalize_search_line(ida_ua.print_operand(ea, idx) or "")
+            if operand:
+                operands.append(operand)
+        if operands:
+            parts.append(", ".join(operands))
+        text = _normalize_search_line(" ".join(parts))
+        if text:
+            out.append({"kind": "disasm", "text": text})
+        return out
+
+    name = _normalize_search_line(ida_name.get_ea_name(ea) or "")
+    if name:
+        out.append({"kind": "disasm", "text": name})
+
+    size = ida_bytes.get_item_size(ea)
+    if size <= 0:
+        size = 1
+    raw = ida_bytes.get_bytes(ea, size) or b""
+    if raw:
+        spaced_hex = " ".join(f"{b:02X}" for b in raw)
+        compact_hex = raw.hex().upper()
+        out.append({"kind": "disasm", "text": spaced_hex})
+        if compact_hex != spaced_hex.replace(" ", ""):
+            out.append({"kind": "disasm", "text": compact_hex})
+
+    if ida_bytes.is_strlit(flags):
+        strtype = ida_nalt.get_str_type(ea)
+        str_bytes = ida_bytes.get_strlit_contents(ea, size, strtype)
+        if str_bytes:
+            try:
+                text = str_bytes.decode("utf-8", errors="replace")
+            except Exception:
+                text = str(str_bytes)
+            text = _normalize_search_line(text)
+            if text:
+                out.append({"kind": "disasm", "text": text})
+    return out
+
+
+def _collect_searchable_lines(
+    ea: int,
+    matcher,
+    want_disasm: bool,
+    want_comments: bool,
+) -> list[SearchTextLine]:
+    out: list[SearchTextLine] = []
+    candidates: list[SearchTextLine] = []
+    if want_disasm:
+        candidates.extend(_collect_disasm_lines(ea))
+    if want_comments:
+        candidates.extend(_collect_comment_lines(ea))
+    for entry in candidates:
+        text = entry.get("text", "")
+        if text and matcher(text):
+            out.append(entry)
+    return out
+
+
 def _exec_segments() -> list[tuple[int, int]]:
     """Return [(start, end)] for executable segments in address order."""
     ranges: list[tuple[int, int]] = []
@@ -1006,27 +1118,17 @@ def _all_segments() -> list[tuple[int, int]]:
 @tool
 @idasync
 def search_text(
-    pattern: Annotated[str, "Text to search for in the rendered listing (literal substring by default)"],
+    pattern: Annotated[str, "Text to search for (literal substring by default)"],
     limit: Annotated[int, "Max hits per page (default: 30, max: 500)"] = 30,
-    start: Annotated[str, "Lower bound (hex or symbol). Empty = first segment."] = "",
+    start: Annotated[str, "Lower bound or resume cursor (hex or symbol). Empty = first segment."] = "",
     end: Annotated[str, "Upper bound (hex or symbol, exclusive). Empty = last segment."] = "",
     regex: Annotated[bool, "Treat pattern as a Python regex"] = False,
     case_sensitive: Annotated[bool, "Case-sensitive match (default: false)"] = False,
     include: Annotated[str, "'disasm' | 'comments' | 'all' (default: all)"] = "all",
     code_only: Annotated[bool, "Restrict search to executable segments (default: true)"] = True,
+    mode: Annotated[str, "Search 'rendered' listing text (default) or 'metadata' extracted from IDA items"] = "rendered",
 ) -> SearchTextResult:
-    """Search the rendered listing for `pattern` over [start, end).
-
-    Iterates `idautils.Heads()` in pure Python and renders each via
-    `ida_lines.generate_disassembly()`. Per-head iteration is cheap and
-    yields between heads, so the per-tool deadline (sync_wrapper) and the
-    UI Cancel button both interrupt the walk reliably — unlike the C-level
-    `ida_search.find_text()` it replaced, which on huge .text segments
-    could run for minutes without polling `user_cancelled()`.
-
-    Use `start`/`end` to scope the work for predictable performance on
-    large binaries; without them the scan covers the whole image.
-    """
+    """Search rendered listing text or IDA item metadata over [start, end)."""
     if limit <= 0:
         limit = 30
     if limit > 500:
@@ -1039,7 +1141,13 @@ def search_text(
     want_disasm = include in ("disasm", "all")
     want_comments = include in ("comments", "all")
 
-    # Per-line matcher (Python re or substring; case folding done here).
+    if mode == "rendered":
+        collect_lines = _classify_hit_lines
+    elif mode == "metadata":
+        collect_lines = _collect_searchable_lines
+    else:
+        return {"n": 0, "hits": [], "cursor": {"done": True}, "error": f"invalid mode: {mode!r}"}
+
     if regex:
         try:
             flags = 0 if case_sensitive else re.IGNORECASE
@@ -1113,7 +1221,7 @@ def search_text(
                 break
             chunk_end = min(chunk_ea + CHUNK_BYTES, walk_end)
             for head_ea in idautils.Heads(chunk_ea, chunk_end):
-                lines = _classify_hit_lines(head_ea, matcher, want_disasm, want_comments)
+                lines = collect_lines(head_ea, matcher, want_disasm, want_comments)
                 if not lines:
                     continue
                 entry: SearchTextHit = {"addr": hex(head_ea), "matches": lines}

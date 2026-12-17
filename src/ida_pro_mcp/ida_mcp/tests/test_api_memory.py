@@ -12,7 +12,6 @@ from ..framework import (
     get_first_segment,
     get_data_address,
     get_unmapped_address,
-    get_named_address,
 )
 from ..api_memory import (
     get_bytes,
@@ -85,27 +84,15 @@ def test_get_string_reads_known_crackme_format_string():
     assert result[0]["value"] == "Yes, %s is correct!\n"
 
 
-@test()
-def test_get_global_value():
-    """get_global_value returns a non-empty representation for a named global."""
-    named = get_named_address("format") or get_data_address()
-    if not named:
-        skip_test("binary has no suitable named or data address")
-
-    query = "format" if get_named_address("format") else named
-    result = get_global_value(query)
-    assert_is_list(result, min_length=1)
-    assert_ok(result[0], "value")
-    assert_non_empty(result[0]["value"])
-
-
 @test(binary="crackme03.elf")
 def test_get_global_value_known_format_symbol():
-    """get_global_value resolves the crackme format symbol by name."""
-    result = get_global_value("format")
-    assert_is_list(result, min_length=1)
-    assert_ok(result[0], "value")
-    assert result[0]["value"] == '"Yes, %s is correct!"'
+    """The fixture's format string can be read by both name and address."""
+    queries = ["format", CRACKME_FORMAT]
+    result = get_global_value(queries)
+    assert [entry["query"] for entry in result] == queries
+    for entry in result:
+        assert_ok(entry, "value")
+        assert entry["value"] == '"Yes, %s is correct!"'
 
 
 @test()

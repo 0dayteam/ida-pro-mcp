@@ -47,9 +47,8 @@ _state: dict[str, Any] = {
 }
 
 
-@idasync
-def _netnode_flush_segment(payload: bytes, record_count: int) -> None:
-    """Write one segment and bump meta counters atomically on the IDA main thread."""
+def _netnode_flush_segment_main_thread(payload: bytes, record_count: int) -> None:
+    """Write one segment and bump meta counters on the current IDA main thread."""
     import ida_netnode
 
     node = ida_netnode.netnode(IDB_NETNODE_NAME, 0, True)
@@ -106,7 +105,6 @@ class NetnodeBackend:
         self.batch_records = max(1, batch_records)
         self.batch_bytes = max(1024, batch_bytes)
         self._lock = threading.Lock()
-        self._flush_lock = threading.Lock()
         self._buffer: list[bytes] = []
         self._buffered_bytes = 0
         self._closed = False
@@ -128,23 +126,36 @@ class NetnodeBackend:
             self.flush()
 
     def flush(self) -> None:
-        with self._flush_lock:
-            with self._lock:
-                if not self._buffer:
-                    return
-                to_flush = self._buffer
-                self._buffer = []
-                self._buffered_bytes = 0
+        with self._lock:
+            if not self._buffer:
+                return
+        try:
+            self._flush_synced()
+        except Exception:
+            return
+
+    @idasync
+    def _flush_synced(self) -> None:
+        self._flush_main_thread()
+
+    def _flush_main_thread(self) -> None:
+        # Serialize batch selection and writes on the main thread so closebase
+        # never waits for a worker that is waiting for the main thread.
+        with self._lock:
+            if not self._buffer:
+                return
+            to_flush = self._buffer
+            self._buffer = []
+            self._buffered_bytes = 0
+        try:
             payload = b"\n".join(to_flush) + b"\n"
             compressed = gzip.compress(payload, mtime=0)
-            try:
-                _netnode_flush_segment(compressed, len(to_flush))
-            except Exception:
-                # Re-prepend the failed batch so retries keep wall-clock order.
-                with self._lock:
-                    self._buffer[:0] = to_flush
-                    self._buffered_bytes = sum(len(l) + 1 for l in self._buffer)
-                return
+            _netnode_flush_segment_main_thread(compressed, len(to_flush))
+        except Exception:
+            # Re-prepend the failed batch so retries keep wall-clock order.
+            with self._lock:
+                self._buffer[:0] = to_flush
+                self._buffered_bytes = sum(len(l) + 1 for l in self._buffer)
 
     def close(self) -> None:
         with self._lock:
@@ -189,17 +200,14 @@ def _install_idb_hook() -> None:
 
     class _TraceFlushHook(ida_idp.IDB_Hooks):
         def savebase(self, *args):
-            # Do not write trace netnodes while IDA is saving the database.
-            # Reentrant IDB mutation from this hook can destabilize GUI saves;
-            # buffered records still flush on threshold, iteration, shutdown,
-            # or close.
+            # Reentrant IDB mutation from this hook can destabilize GUI saves.
             return 0
 
         def closebase(self, *args):
             b = backend_ref.get("idb_backend")
             if b is not None:
                 try:
-                    b.flush()
+                    b._flush_main_thread()
                 except Exception:
                     pass
             return 0

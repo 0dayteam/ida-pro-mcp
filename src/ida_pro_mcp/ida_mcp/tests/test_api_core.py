@@ -1,5 +1,10 @@
 """Tests for api_core API functions."""
 
+from contextlib import ExitStack
+from unittest.mock import patch
+
+import idaapi
+
 from ..framework import (
     test,
     skip_test,
@@ -33,6 +38,7 @@ from ..api_core import (
     idb_save,
     invalidate_strings_cache,
 )
+from .. import api_core
 
 
 CRACKME_MAIN = "0x123e"
@@ -284,20 +290,10 @@ def test_list_globals_filter_matches_known_symbol():
     assert first["addr"] == CRACKME_FORMAT
 
 
-@test()
-def test_imports_returns_non_empty_page():
-    """imports returns a non-empty page of typed import objects."""
-    page = imports(0, 50)
-    assert_shape(
-        page,
-        {
-            "data": list_of(
-                {"addr": is_hex_address, "imported_name": str, "module": str},
-                min_length=1,
-            ),
-            "next_offset": optional(int),
-        },
-    )
+@test(binary="arm64_patch_fixture.elf")
+def test_imports_returns_empty_page_for_binary_without_imports():
+    """The assembly fixture has no dynamically imported symbols."""
+    assert imports(0, 50) == {"data": [], "next_offset": None}
 
 
 @test(binary="crackme03.elf")
@@ -307,6 +303,7 @@ def test_imports_contains_printf():
     matches = [item for item in page["data"] if item["addr"] == CRACKME_PRINTF]
     assert matches, "expected to find printf import at 0x4040"
     assert "printf" in matches[0]["imported_name"]
+    assert_shape(matches[0], {"addr": is_hex_address, "imported_name": str, "module": str})
 
 
 @test(binary="crackme03.elf")
@@ -601,3 +598,83 @@ def test_idb_save_keeps_working_files():
         assert not missing, f"save removed working files: {missing}"
 
     assert_non_empty(list_funcs({"offset": 0, "count": 5})[0]["data"])
+
+
+@test()
+def test_search_text_modes_resume_across_sparse_segments():
+    """Both modes pass empty segments and resume at the next data item."""
+    heads = (0x3004, 0x3008)
+    contents = {0x3004: b"\xf2\xf7\x0c\x00", 0x3008: b"\xf2\xf7\x0d\x00"}
+    rendered = {ea: f"dd {data.hex()}h" for ea, data in contents.items()}
+
+    with ExitStack() as patches:
+        for owner, name, replacement in (
+            (api_core, "_exec_segments", lambda: [(0x1000, 0x1100), (0x3000, 0x3100)]),
+            (api_core.idautils, "Heads", lambda start, end: (ea for ea in heads if start <= ea < end)),
+            (api_core.ida_lines, "generate_disassembly", lambda ea, *_: ([rendered[ea]], 0)),
+            (api_core.idaapi, "get_func", lambda _ea: None),
+            (api_core.idaapi, "getseg", lambda _ea: None),
+            (api_core.idaapi, "get_item_size", lambda _ea: 4),
+            (api_core.ida_bytes, "get_item_size", lambda _ea: 4),
+            (api_core.ida_bytes, "get_flags", lambda _ea: 0),
+            (api_core.ida_name, "get_ea_name", lambda _ea: ""),
+            (api_core.ida_bytes, "get_bytes", lambda ea, _size: contents[ea]),
+        ):
+            patches.enter_context(patch.object(owner, name, new=replacement))
+
+        assert search_text("dd", end="0x3000") == {"n": 0, "hits": [], "cursor": {"done": True}}
+        for args, pattern, expected in (
+            ({}, "dd", [rendered[ea] for ea in heads]),
+            ({"mode": "metadata"}, "F2 F7", ["F2 F7 0C 00", "F2 F7 0D 00"]),
+        ):
+            first = search_text(pattern, limit=1, include="disasm", **args)
+            assert first == {
+                "n": 1,
+                "hits": [{"addr": "0x3004", "matches": [{"kind": "disasm", "text": expected[0]}]}],
+                "cursor": {"next": "0x3008"},
+            }
+            final = search_text(pattern, start=first["cursor"]["next"], include="disasm", **args)
+            assert final == {
+                "n": 1,
+                "hits": [{"addr": "0x3008", "matches": [{"kind": "disasm", "text": expected[1]}]}],
+                "cursor": {"done": True},
+            }
+
+
+@test()
+def test_collect_disasm_lines_skips_non_strings_with_invalid_strtype_sentinel():
+    """Non-string items must not call get_strlit_contents() on IDA's 0xFFFFFFFF sentinel."""
+    original_get_flags = api_core.ida_bytes.get_flags
+    original_is_code = api_core.ida_bytes.is_code
+    original_get_item_size = api_core.ida_bytes.get_item_size
+    original_get_bytes = api_core.ida_bytes.get_bytes
+    original_is_strlit = api_core.ida_bytes.is_strlit
+    original_get_str_type = api_core.ida_nalt.get_str_type
+    original_get_strlit_contents = api_core.ida_bytes.get_strlit_contents
+    original_get_ea_name = api_core.ida_name.get_ea_name
+    try:
+        api_core.ida_bytes.get_flags = lambda _ea: 0
+        api_core.ida_bytes.is_code = lambda _flags: False
+        api_core.ida_bytes.get_item_size = lambda _ea: 4
+        api_core.ida_bytes.get_bytes = lambda _ea, _size: b"\xF2\xF7\x0C\x00"
+        api_core.ida_bytes.is_strlit = lambda _flags: False
+        api_core.ida_nalt.get_str_type = lambda _ea: 0xFFFFFFFF
+        api_core.ida_name.get_ea_name = lambda _ea: ""
+
+        def fail_get_strlit_contents(_ea, _length, _strtype):
+            raise AssertionError("get_strlit_contents should not be called for non-string items")
+
+        api_core.ida_bytes.get_strlit_contents = fail_get_strlit_contents
+
+        result = api_core._collect_disasm_lines(0x1000)
+    finally:
+        api_core.ida_bytes.get_flags = original_get_flags
+        api_core.ida_bytes.is_code = original_is_code
+        api_core.ida_bytes.get_item_size = original_get_item_size
+        api_core.ida_bytes.get_bytes = original_get_bytes
+        api_core.ida_bytes.is_strlit = original_is_strlit
+        api_core.ida_nalt.get_str_type = original_get_str_type
+        api_core.ida_bytes.get_strlit_contents = original_get_strlit_contents
+        api_core.ida_name.get_ea_name = original_get_ea_name
+
+    assert result == [{"kind": "disasm", "text": "F2 F7 0C 00"}]

@@ -219,7 +219,9 @@ The regular `ida-pro-mcp` stdio server exposes `open_binary(input_path, run_auto
 
 Set `IDADIR` in the MCP server's configured environment to the local licensed IDA installation directory. Setting it only in a terminal test leaves GUI-launched MCP clients without that environment. `LUMINA_TLS=false` and `IDA_OPEN_DATABASE_ARGS` are inherited by the idalib worker; `IDA_OPEN_DATABASE_ARGS` is passed to `idapro.open_database` as IDA command-line arguments, including a private Lumina server (`-Olumina:host=...`). Reload the client's MCP configuration after changing it.
 
-When `--ida-rpc` is unset and instance discovery finds no running IDA, the first `tools/list` starts the idalib supervisor and merges its tools into the catalog. The proxy sends `notifications/tools/list_changed` after a successful `open_binary`; the notification prompts clients to re-list tools. `initialize` advertises `tools.listChanged`, and HTTP clients can request `tools/list` explicitly.
+When `--ida-rpc` is unset and instance discovery finds no running IDA, the first `tools/list` or `list_tools()` call starts the idalib supervisor and merges its tools into the catalog. The proxy sends `notifications/tools/list_changed` after a successful `open_binary`; the notification prompts clients to re-list tools. `initialize` advertises `tools.listChanged`, and HTTP clients can request `tools/list` explicitly.
+
+The proxy serves `list_tools()` as an MCP tool that returns the same merged catalog as `tools/list`: `tools`, `total`, `active_host`, and `active_port`. A cold start through `list_tools()` starts the idalib supervisor as well; when the IDA backend is unreachable, the call returns the local proxy tools.
 
 ### Real-client regression tests
 
@@ -290,6 +292,11 @@ The bundled Codex plugin forwards the runtime's `IDA_MCP_*` configuration variab
 - Worker behavior: `IDA_MCP_TOOL_TIMEOUT_SEC`, `IDA_MCP_ANALYSIS_PROMPT`, `IDA_MCP_URL`.
 - Request logging: `IDA_MCP_LOG_REQUESTS`, `IDA_MCP_LOG_SKIP_METHODS`.
 
+## Output Size Limiting
+
+`IDA_MCP_OUTPUT_LIMIT_MAX_CHARS` sets the maximum length in characters of a tool result's JSON `structuredContent`. An unset variable or `0` disables truncation, which is the default.
+
+When a result exceeds the limit, the server returns a truncated preview that still validates against the tool's `outputSchema`, together with a `download_hint`. `_meta.ida_mcp` carries `output_id`, `total_chars`, and `download_url`. The server keeps the full result in memory and serves it at `/output/<output_id>.json`; `IDA_MCP_URL` sets the base URL used in the hint (default `http://127.0.0.1:13337`).
 
 ## MCP Resources
 
@@ -318,11 +325,11 @@ The bundled Codex plugin forwards the runtime's `IDA_MCP_*` configuration variab
 
 - `lookup_funcs(queries)`: Get function(s) by address or name (auto-detects, accepts list or comma-separated string).
 - `int_convert(inputs)`: Convert numbers to different formats (decimal, hex, bytes, ASCII, binary).
-- `list_funcs(queries)`: List functions (paginated, filtered).
-- `list_globals(queries)`: List global variables (paginated, filtered).
-- `imports(offset, count)`: List all imported symbols with module names (paginated).
-- `decompile(addr)`: Decompile function at the given address.
-- `disasm(addr)`: Disassemble function with full details (arguments, stack frame, etc).
+- `list_funcs(queries)`: List functions with optional `filter` and `offset`/`count` pagination (default `count` 100, `count=0` returns all).
+- `list_globals(queries)`: List global variables with optional `filter` and `offset`/`count` pagination (default `count` 100, `count=0` returns all).
+- `imports(offset, count)`: List imported symbols with module names (`offset`/`count` pagination, `count=0` returns all).
+- `decompile(addr, max_lines=null, offset=0)`: Decompile function at the given address. Returns every pseudocode line by default; set `max_lines` (max 5000) to page through with `offset`.
+- `disasm(addr, max_instructions=5000, offset=0)`: Disassemble function with full details (arguments, stack frame, etc). Default `max_instructions` 5000, max 50000.
 - `xrefs_to(addrs)`: Get all cross-references to address(es).
 - `xrefs_to_field(queries)`: Get cross-references to specific struct field(s).
 - `callees(addrs)`: Get functions called by function(s) at address(es).
@@ -398,9 +405,9 @@ http://127.0.0.1:13337/mcp?ext=dbg
 
 ## Pattern Matching & Search
 
-- `find_regex(queries)`: Search strings with case-insensitive regex (paginated).
+- `find_regex(pattern, limit=30, offset=0)`: Search strings with case-insensitive regex. Default limit 30, max 500.
+- `search_text(pattern, limit=30, start="", end="", regex=false, case_sensitive=false, include="all", code_only=true, mode="rendered")`: Search `[start, end)` for literal text or a Python regex. `mode="rendered"` matches rendered listing lines and classifies them as `disasm` or `comment`; `mode="metadata"` matches text extracted from IDA items (mnemonics and operands, data names, raw bytes, string literals, comments). `include` selects `disasm`, `comments`, or `all`; `code_only=true` restricts the scan to executable segments. Default limit 30, max 500. Pass `cursor.next` as `start` for the next page; `cursor.cancelled: true` marks a deadline or UI cancellation of a partial page.
 - `find_bytes(patterns, limit=1000, offset=0)`: Find byte pattern(s) in binary (e.g., "48 8B ?? ??"). Max limit: 10000.
-- `find_insns(sequences, limit=1000, offset=0)`: Find instruction sequence(s) in code. Max limit: 10000.
 - `find(type, targets, limit=1000, offset=0)`: Advanced search (immediate values, strings, data/code references). Max limit: 10000.
 
 ## Control Flow Analysis
@@ -431,7 +438,7 @@ http://127.0.0.1:13337/mcp?ext=dbg
 - **Type-safe API**: All functions use strongly-typed parameters with TypedDict schemas for better IDE support and LLM structured outputs
 - **Batch-first design**: Most operations accept both single items and lists
 - **Consistent error handling**: All batch operations return `[{..., error: null|string}, ...]`
-- **Cursor-based pagination**: Search functions return `cursor: {next: offset}` or `{done: true}` (default limit: 1000, enforced max: 10000 to prevent token overflow)
+- **Pagination**: Listing tools take `offset`/`count` (`count=0` returns all); search tools return `cursor: {next: ...}` or `{done: true}` and enforce per-tool limits (`find_regex` and `search_text`: default 30, max 500; `find_bytes` and `find`: default 1000, max 10000). `decompile` returns every line unless `max_lines` is set
 - **Performance**: Strings are cached with MD5-based invalidation to avoid repeated `build_strlist` calls in large projects
 
 ## Development

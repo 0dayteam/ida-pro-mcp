@@ -15,6 +15,7 @@ from ..framework import (
 )
 from ..api_types import (
     declare_type,
+    declare_udt,
     enum_upsert,
     read_struct,
     search_structs,
@@ -115,6 +116,161 @@ def test_declare_type_uses_default_struct_packing():
     assert actual.get_udt_details(udt)
     assert udt.pack == 0
     assert actual.get_size() == expected.get_size()
+
+
+@test()
+def test_declare_udt_creates_struct_with_padding():
+    """declare_udt should build a struct from explicit member offsets."""
+    result = declare_udt(
+        {
+            "name": "__DeclareUdtStruct__",
+            "kind": "struct",
+            "replace": True,
+            "members": [
+                {"name": "a", "offset": 0, "type": "int"},
+                {"name": "b", "offset": 8, "type": "char"},
+            ],
+        }
+    )
+    assert_is_list(result, min_length=1)
+    assert "error" not in result[0]
+
+    inspected = type_inspect({"name": "__DeclareUdtStruct__", "include_members": True})[0]
+    assert inspected["exists"] is True
+    assert inspected["member_count"] == 3
+    names = [member["name"] for member in inspected["members"]]
+    assert names == ["a", "__pad_4", "b"]
+
+
+@test()
+def test_declare_udt_supports_array_member_types():
+    """declare_udt should render array members in C declaration order."""
+    result = declare_udt(
+        {
+            "name": "__DeclareUdtArrayMember__",
+            "kind": "struct",
+            "replace": True,
+            "members": [
+                {"name": "prefix", "offset": 0, "type": "int"},
+                {"name": "words", "offset": 8, "type": "_QWORD[3]"},
+            ],
+        }
+    )
+    assert_is_list(result, min_length=1)
+    assert "error" not in result[0]
+    assert "words[3]" in result[0]["decl"]
+
+    inspected = type_inspect({"name": "__DeclareUdtArrayMember__", "include_members": True})[0]
+    assert inspected["exists"] is True
+    assert inspected["member_count"] == 3
+    assert inspected["members"][-1]["name"] == "words"
+
+
+@test()
+def test_declare_udt_accepts_hex_string_offsets():
+    """declare_udt should accept hex string offsets from MCP callers."""
+    result = declare_udt(
+        {
+            "name": "__DeclareUdtHexOffset__",
+            "kind": "struct",
+            "replace": True,
+            "members": [
+                {"name": "a", "offset": "0x0", "type": "int"},
+                {"name": "b", "offset": "0x10", "type": "char"},
+            ],
+        }
+    )
+    assert_is_list(result, min_length=1)
+    assert "error" not in result[0]
+    assert result[0]["members"][1]["offset"] == 16
+
+    inspected = type_inspect({"name": "__DeclareUdtHexOffset__", "include_members": True})[0]
+    assert inspected["exists"] is True
+    assert inspected["members"][-1]["offset"] == "0x10"
+
+
+@test()
+def test_declare_udt_replace_overwrites_existing_layout():
+    """declare_udt(replace=true) should replace the whole local type layout."""
+    import ida_typeinf
+
+    first = declare_udt(
+        {
+            "name": "__DeclareUdtReplace__",
+            "kind": "struct",
+            "replace": True,
+            "members": [{"name": "a", "offset": 0, "type": "int"}],
+        }
+    )
+    assert_is_list(first, min_length=1)
+    assert "error" not in first[0]
+
+    second = declare_udt(
+        {
+            "name": "__DeclareUdtReplace__",
+            "kind": "struct",
+            "replace": True,
+            "members": [{"name": "b", "offset": 0, "type": "short"}],
+        }
+    )
+    assert_is_list(second, min_length=1)
+    assert "error" not in second[0]
+
+    saved = ida_typeinf.tinfo_t()
+    assert saved.get_named_type(None, "__DeclareUdtReplace__")
+    layout = ida_typeinf.udt_type_data_t()
+    assert saved.get_udt_details(layout)
+    assert [
+        (member.name, member.offset, member.type.get_size(), member.type.is_signed())
+        for member in layout
+    ] == [("b", 0, 2, True)]
+
+
+@test()
+def test_declare_udt_union_keeps_member_count():
+    """declare_udt should support unions without requiring distinct offsets."""
+    result = declare_udt(
+        {
+            "name": "__DeclareUdtUnion__",
+            "kind": "union",
+            "replace": True,
+            "members": [
+                {"name": "u32", "type": "unsigned int"},
+                {"name": "bytes", "type": "char[4]"},
+            ],
+        }
+    )
+    assert_is_list(result, min_length=1)
+    assert "error" not in result[0]
+
+    inspected = type_inspect({"name": "__DeclareUdtUnion__", "include_members": True})[0]
+    assert inspected["exists"] is True
+    assert inspected["member_count"] == 2
+
+
+@test()
+def test_declare_udt_duplicate_without_replace_fails():
+    """declare_udt should reject duplicate type names unless replace=true."""
+    first = declare_udt(
+        {
+            "name": "__DeclareUdtDuplicate__",
+            "kind": "struct",
+            "replace": True,
+            "members": [{"name": "a", "offset": 0, "type": "int"}],
+        }
+    )
+    assert_is_list(first, min_length=1)
+    assert "error" not in first[0]
+
+    second = declare_udt(
+        {
+            "name": "__DeclareUdtDuplicate__",
+            "kind": "struct",
+            "members": [{"name": "b", "offset": 0, "type": "int"}],
+        }
+    )
+    assert_is_list(second, min_length=1)
+    assert_error(second[0], contains="already exists")
 
 
 @test()

@@ -67,20 +67,17 @@ def test_make_signature_invalid_address():
     assert "error" in result[0]
 
 
-@test()
+@test(binary="crackme03.elf")
 def test_make_signature_batch():
-    """make_signature handles multiple addresses in one call."""
-    import idautils
-
-    addrs = [hex(ea) for ea in list(idautils.Functions())[:3]]
-    if len(addrs) < 2:
-        skip_test("binary has fewer than two functions")
-
-    result = make_signature(addrs)
-    assert_is_list(result, min_length=len(addrs))
-    for entry, addr in zip(result, addrs):
-        assert entry["query"] == addr
-        assert entry["signature"] is not None
+    """A batch of known distinct function entries preserves input order and addresses."""
+    queries = ["main", "0x11a9"]
+    expected_addrs = ["0x123e", "0x11a9"]
+    result = make_signature(queries)
+    assert [entry["query"] for entry in result] == queries
+    assert [entry["addr"] for entry in result] == expected_addrs
+    for entry, addr in zip(result, expected_addrs, strict=True):
+        assert_ok(entry, "signature")
+        assert find_bytes(entry["signature"])[0]["matches"] == [addr]
 
 
 @test(binary="crackme03.elf")

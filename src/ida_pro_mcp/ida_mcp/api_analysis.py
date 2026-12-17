@@ -1,4 +1,3 @@
-import json
 import struct
 from itertools import islice
 from typing import Annotated, Any, NotRequired, Optional, TypedDict
@@ -15,7 +14,7 @@ import ida_kernwin
 import ida_xref
 import ida_ua
 import ida_name
-from .rpc import OUTPUT_LIMIT_MAX_CHARS, tool
+from .rpc import tool
 from .sync import idasync, tool_timeout, IDAError
 from .utils import (
     parse_address,
@@ -64,7 +63,6 @@ class DecompileResult(TypedDict):
     truncated: NotRequired[bool]
     cursor: NotRequired[ResultCursor]
     refs: NotRequired[list[Ref]]
-    refs_truncated: NotRequired[bool]
     error: NotRequired[str]
 
 
@@ -782,59 +780,6 @@ def _profile_function(
 # Code Analysis & Decompilation
 # ============================================================================
 
-_DECOMPILE_CODE_MAX_CHARS = 30_000
-_DECOMPILE_RESULT_MAX_CHARS = OUTPUT_LIMIT_MAX_CHARS - 5_000
-
-
-def _paginate_decompile_code(
-    code: str, offset: int, max_lines: int
-) -> tuple[str, int, int, bool]:
-    """Return a line page whose JSON-encoded code fits the output budget."""
-    lines = code.split("\n")
-    total_lines = len(lines)
-    available = lines[offset : offset + max_lines]
-    page: list[str] = []
-    # json.dumps("") is two quote characters. Embedded newlines encode as "\\n".
-    encoded_chars = 2
-
-    for line in available:
-        addition = len(json.dumps(line)) - 2
-        if page:
-            addition += 2
-        if page and encoded_chars + addition > _DECOMPILE_CODE_MAX_CHARS:
-            break
-        page.append(line)
-        encoded_chars += addition
-
-    line_count = len(page)
-    more = offset + line_count < total_lines
-    return "\n".join(page), line_count, total_lines, more
-
-
-def _attach_decompile_refs(result: DecompileResult, refs: list[Ref]) -> None:
-    """Attach as many refs as fit without pushing the result into RPC truncation."""
-    if not refs:
-        return
-
-    candidate = dict(result)
-    candidate["refs"] = []
-    # Reserve the marker before sizing so adding it cannot cross the budget.
-    candidate["refs_truncated"] = True
-    encoded_chars = len(json.dumps(candidate))
-    retained: list[Ref] = []
-
-    for ref in refs:
-        addition = len(json.dumps(ref)) + (2 if retained else 0)
-        if encoded_chars + addition > _DECOMPILE_RESULT_MAX_CHARS:
-            result["refs_truncated"] = True
-            break
-        retained.append(ref)
-        encoded_chars += addition
-
-    if retained:
-        result["refs"] = retained
-
-
 @tool
 @idasync
 @tool_timeout(90.0)
@@ -844,14 +789,12 @@ def decompile(
         bool, "Append /*0xNNNN*/ markers per line (default: true). Set false to save tokens."
     ] = True,
     max_lines: Annotated[
-        int,
-        "Max pseudocode lines per page (default: 500, max: 5000); "
-        "pages may be smaller to stay under the output cap",
-    ] = 500,
+        int | None, "Max pseudocode lines per page (default: all, max: 5000)"
+    ] = None,
     offset: Annotated[int, "Skip first N pseudocode lines (default: 0)"] = 0,
 ) -> DecompileResult:
-    """Decompile a function. Follow cursor.next for more code; refs appear on the first page."""
-    if max_lines <= 0 or max_lines > 5000:
+    """Decompile a function. Set max_lines to paginate; refs appear on the first page."""
+    if max_lines is not None and (max_lines <= 0 or max_lines > 5000):
         max_lines = 5000
     if offset < 0:
         offset = 0
@@ -867,20 +810,21 @@ def decompile(
                 "cursor": {"done": True},
             }
 
-        page, line_count, total_lines, more = _paginate_decompile_code(
-            code, offset, max_lines
-        )
-
+        lines = code.split("\n")
+        total_lines = len(lines)
+        end = total_lines if max_lines is None else offset + max_lines
+        page = lines[offset:end]
+        more = end < total_lines
         result: DecompileResult = {
             "addr": addr,
-            "code": page,
-            "line_count": line_count,
+            "code": "\n".join(page),
+            "line_count": len(page),
             "total_lines": total_lines,
             "truncated": offset > 0 or more,
-            "cursor": {"next": offset + line_count} if more else {"done": True},
+            "cursor": {"next": end} if more else {"done": True},
         }
 
-        # Refs only on the first page to keep later pages under the RPC size envelope.
+        # Refs describe the whole function, so later pages need not repeat them.
         if offset == 0:
             try:
                 import ida_hexrays
@@ -889,7 +833,8 @@ def decompile(
                     cfunc = ida_hexrays.decompile(start)
                     if cfunc:
                         refs = _collect_decompile_refs(cfunc)
-                        _attach_decompile_refs(result, refs)
+                        if refs:
+                            result["refs"] = refs
             except Exception:
                 pass
         return result

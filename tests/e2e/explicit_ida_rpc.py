@@ -5,7 +5,7 @@ import unittest
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
 
@@ -43,7 +43,16 @@ class ExplicitIdaRpcE2E(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=10)) as client:
                 await client.initialize()
                 tools = (await client.list_tools()).tools
-                self.assertCountEqual([tool.name for tool in tools], ["open_binary", "explicit_backend"])
+                self.assertCountEqual(
+                    [tool.name for tool in tools],
+                    ["open_binary", "list_tools", "explicit_backend"],
+                )
+                result = await client.call_tool("list_tools", {})
+                catalog = result.structuredContent
+                self.assertEqual((catalog["active_host"], catalog["active_port"]), ("127.0.0.1", 13337))
+                self.assertCountEqual(
+                    [types.Tool.model_validate(tool) for tool in catalog["tools"]], tools,
+                )
 
 
 if __name__ == "__main__":

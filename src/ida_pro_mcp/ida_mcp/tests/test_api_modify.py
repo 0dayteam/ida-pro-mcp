@@ -8,6 +8,8 @@ from ..framework import (
     assert_error,
     get_any_function,
     get_named_address,
+    get_data_address,
+    get_any_string,
 )
 from ..api_modify import (
     append_comments,
@@ -16,6 +18,10 @@ from ..api_modify import (
     rename,
     define_func,
     define_code,
+    define_data,
+    define_array,
+    define_string,
+    set_operand_repr,
     undefine,
     force_recompile,
     set_op_type,
@@ -23,6 +29,8 @@ from ..api_modify import (
 )
 from ..api_memory import get_bytes, patch
 from ..api_core import lookup_funcs
+from ..api_types import set_type
+from ..arm64_branch_patch import assemble_supported_arm64_branch
 
 
 CRACKME_MAIN = "0x123e"
@@ -32,6 +40,10 @@ CRACKME_FRAME_DUMMY = "0x11a0"
 TYPED_FIXTURE_IMMEDIATE_1234 = "0x1013e44"
 TYPED_FIXTURE_USE_WRAPPER = "0x1013dc0"
 TYPED_FIXTURE_LOCAL_NAME = "rhs_handle"
+TYPED_FIXTURE_G_POINT = "0x1069f70"
+TYPED_FIXTURE_G_WRAPPER = "0x1069f80"
+ARM64_PATCH_FIXTURE_BRANCH_SITE = "branch_site"
+ARM64_PATCH_FIXTURE_ALTERNATE_TARGET = "alternate_target"
 
 
 def _require_any_function() -> str:
@@ -42,7 +54,13 @@ def _require_any_function() -> str:
 
 
 def _plain_hex_bytes(text: str) -> str:
-    return text.replace("0x", "").replace(" ", "").lower()
+    parts = []
+    for token in text.split():
+        if token.lower().startswith("0x"):
+            parts.append(f"{int(token, 16):02x}")
+        else:
+            parts.append(token.lower())
+    return "".join(parts)
 
 
 @test()
@@ -186,6 +204,50 @@ def test_patch_asm_invalid_instruction_reports_error():
     result = patch_asm({"addr": TYPED_FIXTURE_IMMEDIATE_1234, "asm": "not an instruction"})
     assert_is_list(result, min_length=1)
     assert_error(result[0], contains="Failed to assemble")
+
+
+@test(binary="arm64_patch_fixture.elf")
+def test_patch_asm_arm64_bl_absolute_hex_roundtrip():
+    """patch_asm can encode safe AArch64 `bl 0x...` branches without IDA assembler support."""
+    branch_addr = get_named_address(ARM64_PATCH_FIXTURE_BRANCH_SITE)
+    alternate_addr = get_named_address(ARM64_PATCH_FIXTURE_ALTERNATE_TARGET)
+    if not branch_addr or not alternate_addr:
+        skip_test("arm64 branch fixture symbols not present")
+
+    original = get_bytes({"addr": branch_addr, "size": 4})[0]
+    assert_ok(original, "data")
+    original_plain = _plain_hex_bytes(original["data"])
+
+    expected = assemble_supported_arm64_branch(
+        int(branch_addr, 16), f"bl {alternate_addr}"
+    )
+    assert expected is not None
+    expected_plain = expected.hex()
+
+    try:
+        result = patch_asm({"addr": branch_addr, "asm": f"bl {alternate_addr}"})
+        assert_is_list(result, min_length=1)
+        assert "error" not in result[0]
+        changed = get_bytes({"addr": branch_addr, "size": 4})[0]
+        assert _plain_hex_bytes(changed["data"]) == expected_plain
+        assert _plain_hex_bytes(changed["data"]) != original_plain
+    finally:
+        patch({"addr": branch_addr, "data": original_plain})
+
+    restored = get_bytes({"addr": branch_addr, "size": 4})[0]
+    assert _plain_hex_bytes(restored["data"]) == original_plain
+
+
+@test(binary="arm64_patch_fixture.elf")
+def test_patch_asm_arm64_unaligned_hex_target_reports_error():
+    """patch_asm rejects AArch64 hex branch targets that cannot be encoded safely."""
+    branch_addr = get_named_address(ARM64_PATCH_FIXTURE_BRANCH_SITE)
+    if not branch_addr:
+        skip_test("arm64 branch fixture symbol not present")
+
+    result = patch_asm({"addr": branch_addr, "asm": "bl 0x1002"})
+    assert_is_list(result, min_length=1)
+    assert_error(result[0], contains="4-byte aligned")
 
 
 @test()
@@ -443,6 +505,98 @@ def test_define_code_on_existing_code():
         or result.get("length") is not None
         or result.get("error") is not None
     )
+
+
+@test(binary="typed_fixture.elf")
+def test_define_data_force_replaces_existing_item():
+    """define_data(force=true) can redefine an existing global item as a scalar."""
+    addr = TYPED_FIXTURE_G_POINT
+    try:
+        result = define_data({"addr": addr, "kind": "qword", "force": True})[0]
+        assert "error" not in result
+        assert result["kind"] == "qword"
+        assert result["size"] == 8
+    finally:
+        set_type({"addr": addr, "kind": "global", "ty": "Point"})
+
+
+@test(binary="typed_fixture.elf")
+def test_define_data_existing_item_requires_force():
+    """define_data without force should reject overwriting an existing item."""
+    result = define_data({"addr": TYPED_FIXTURE_G_WRAPPER, "kind": "byte"})[0]
+    assert_error(result, contains="force=true")
+
+
+@test(binary="typed_fixture.elf")
+def test_define_array_from_scalar_kind():
+    """define_array can create a scalar byte array when kind is supplied."""
+    import ida_bytes
+    import ida_segment
+
+    ea = ida_segment.get_last_seg().end_ea
+    addr = hex(ea)
+    count = 4
+    assert ida_segment.add_segm(0, ea, ea + count, "array_test", "DATA")
+    try:
+        ida_bytes.put_bytes(ea, b"\x01\x02\x03\x04")
+        result = define_array({"addr": addr, "count": count, "kind": "byte"})[0]
+        assert_ok(result)
+        assert ida_bytes.is_byte(ida_bytes.get_flags(ea))
+        assert ida_bytes.get_item_end(ea) == ea + count
+    finally:
+        ida_segment.del_segm(ea, ida_segment.SEGMOD_KILL)
+
+
+@test()
+def test_define_array_requires_kind_or_existing_item():
+    """define_array should reject unknown bytes when no base item exists."""
+    data_addr = get_data_address()
+    if not data_addr:
+        skip_test("binary has no data segment")
+
+    undefine({"addr": data_addr, "size": 4})
+    result = define_array({"addr": data_addr, "count": 4})[0]
+    assert_error(result, contains="provide kind")
+
+
+@test()
+def test_define_string_roundtrip_on_existing_string():
+    """define_string can recreate a string literal after undefining it."""
+    import idc
+
+    addr = get_any_string()
+    if not addr:
+        skip_test("binary has no strings")
+
+    original = idc.get_strlit_contents(int(addr, 16), -1, 0)
+    if not original:
+        skip_test("failed to read original string")
+
+    undefine({"addr": addr, "size": len(original) + 1})
+    try:
+        result = define_string({"addr": addr, "strtype": "c"})[0]
+        assert "error" not in result
+        restored = idc.get_strlit_contents(int(addr, 16), -1, 0)
+        assert restored == original
+    finally:
+        define_string({"addr": addr, "strtype": "c", "force": True})
+
+
+@test(binary="typed_fixture.elf")
+def test_set_operand_repr_decimal_changes_immediate_rendering():
+    """set_operand_repr(dec) should switch an immediate operand to decimal display."""
+    import idc
+
+    addr = int(TYPED_FIXTURE_IMMEDIATE_1234, 16)
+    before = idc.print_operand(addr, 1)
+    try:
+        result = set_operand_repr({"addr": hex(addr), "operand": 1, "action": "dec"})[0]
+        assert "error" not in result
+        after = idc.print_operand(addr, 1)
+        assert after == "1234"
+    finally:
+        set_operand_repr({"addr": hex(addr), "operand": 1, "action": "reset"})
+    assert idc.print_operand(addr, 1) == before
 
 
 @test(binary="typed_fixture.elf")

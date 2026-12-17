@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import traceback
-from typing import BinaryIO, TYPE_CHECKING
+from typing import Any, BinaryIO, TYPE_CHECKING, TypedDict
 from urllib.parse import parse_qs, urlparse
 
 if TYPE_CHECKING:
@@ -66,6 +66,21 @@ except ImportError:
 
 from ida_pro_mcp import __version__
 from ida_pro_mcp.call_deadlines import eval_call_timeout, PROXY_RESPONSE_GRACE_SEC
+
+
+class ProxyToolInfo(TypedDict, total=False):
+    name: str
+    description: str
+    inputSchema: dict[str, Any]
+    outputSchema: dict[str, Any]
+
+
+class ProxyToolsListResult(TypedDict):
+    tools: list[ProxyToolInfo]
+    total: int
+    active_host: str
+    active_port: int
+
 
 DEFAULT_IDA_HOST = "127.0.0.1"
 DEFAULT_IDA_PORT = 13337
@@ -245,9 +260,61 @@ def open_binary(
     return structured
 
 
-def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse | None:
-    """Dispatch JSON-RPC requests by proxying everything (except initialize/notifications) to IDA."""
+def _get_merged_tools_response(
+    request: JsonRpcRequest | None = None,
+) -> JsonRpcResponse | None:
+    """Return the merged tools/list response for local and active IDA tools."""
     global IDA_HOST, IDA_PORT
+
+    request_obj: JsonRpcRequest = request or {
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "tools/list",
+        "params": {},
+    }
+
+    local_result = dispatch_original(request_obj)
+    try:
+        target = (IDA_HOST, IDA_PORT)
+        if target == _headless_target or (
+            not _ida_rpc_selected and target == (DEFAULT_IDA_HOST, DEFAULT_IDA_PORT)
+        ):
+            IDA_HOST, IDA_PORT = _start_headless_process()
+        ida_result = _proxy_to_ida(request_obj)
+        if (
+            local_result and "result" in local_result
+            and ida_result and "result" in ida_result
+        ):
+            local_tools = local_result["result"].get("tools", [])
+            local_tool_names = {tool["name"] for tool in local_tools}
+            ida_tools = [
+                tool for tool in ida_result["result"].get("tools", [])
+                if tool.get("name") not in local_tool_names
+            ]
+            local_result["result"]["tools"] = ida_tools + local_tools
+    except Exception as error:
+        print(f"[MCP] Backend tool catalog unavailable: {error}", file=sys.stderr)
+
+    return local_result
+
+
+@mcp.tool
+def list_tools() -> ProxyToolsListResult:
+    """List the same local and active IDA tools as the MCP tools/list endpoint."""
+    response = _get_merged_tools_response()
+    tools = []
+    if response and "result" in response:
+        tools = response["result"].get("tools", [])
+    return {
+        "tools": tools,
+        "total": len(tools),
+        "active_host": IDA_HOST,
+        "active_port": IDA_PORT,
+    }
+
+
+def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse | None:
+    """Dispatch local MCP methods and proxy the rest to IDA."""
     if not isinstance(request, dict):
         request_obj: JsonRpcRequest = json.loads(request)
     else:
@@ -260,27 +327,12 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
         return response
     if request_obj["method"].startswith("notifications/"):
         return dispatch_original(request)
-    if request_obj["method"] == "tools/call" and (request_obj.get("params") or {}).get("name") == "open_binary":
-        return dispatch_original(request)
+    if request_obj["method"] == "tools/call":
+        name = (request_obj.get("params") or {}).get("name")
+        if name in ("open_binary", "list_tools"):
+            return dispatch_original(request)
     if request_obj["method"] == "tools/list":
-        local = dispatch_original(request)
-        try:
-            target = (IDA_HOST, IDA_PORT)
-            if target == _headless_target or (
-                not _ida_rpc_selected and target == (DEFAULT_IDA_HOST, DEFAULT_IDA_PORT)
-            ):
-                IDA_HOST, IDA_PORT = _start_headless_process()
-            remote = _proxy_to_ida(request)
-            if local and "result" in local and remote and "result" in remote:
-                local_names = {tool["name"] for tool in local["result"].get("tools", [])}
-                local["result"]["tools"] = [
-                    *[tool for tool in remote["result"].get("tools", []) if tool.get("name") not in local_names],
-                    *local["result"].get("tools", []),
-                ]
-            return local
-        except Exception as error:
-            print(f"[MCP] Backend tool catalog unavailable: {error}", file=sys.stderr)
-            return local
+        return _get_merged_tools_response(request_obj)
 
     try:
         return _proxy_to_ida(request)

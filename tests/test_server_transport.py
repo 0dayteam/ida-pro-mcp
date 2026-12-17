@@ -111,6 +111,59 @@ class DispatchProxyTransportTests(unittest.TestCase):
             ("10.0.0.50", 24680),
         )
 
+    def test_list_tools_tool_is_handled_locally_when_ida_unreachable(self):
+        server.IDA_HOST = "127.0.0.1"
+        server.IDA_PORT = 1
+        request = {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "list_tools", "arguments": {}},
+            "id": 1,
+        }
+
+        with patch.object(server.http.client, "HTTPConnection", _ConnectFailureConnection):
+            response = server.dispatch_proxy(request)
+
+        structured = response["result"]["structuredContent"]
+        self.assertEqual({tool["name"] for tool in structured["tools"]}, {"list_tools", "open_binary"})
+        self.assertEqual(structured["active_host"], "127.0.0.1")
+        self.assertEqual(structured["active_port"], 1)
+        self.assertEqual(structured["total"], 2)
+
+    def test_first_catalog_request_lists_tools_at_started_backend(self):
+        class CatalogConnection(_BaseFakeConnection):
+            def getresponse(self):
+                return _FakeResponse(body=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"tools": [{"name": "server_health", "inputSchema": {"type": "object"}}]},
+                }).encode())
+
+        base = {"jsonrpc": "2.0", "id": 1}
+        for request in (
+            {**base, "method": "tools/list"},
+            {**base, "method": "tools/call", "params": {"name": "list_tools", "arguments": {}}},
+        ):
+            with self.subTest(method=request["method"]):
+                CatalogConnection.reset()
+                server.IDA_HOST, server.IDA_PORT = server.DEFAULT_IDA_HOST, server.DEFAULT_IDA_PORT
+                started_target = ("127.0.0.1", 24680)
+                with (
+                    patch.object(server, "_ida_rpc_selected", False),
+                    patch.object(server, "_headless_target", None),
+                    patch.object(server, "_start_headless_process", return_value=started_target),
+                    patch.object(server.http.client, "HTTPConnection", CatalogConnection),
+                ):
+                    result = server.dispatch_proxy(request)["result"]
+                if request["method"] == "tools/call":
+                    result = result["structuredContent"]
+                    self.assertEqual((result["active_host"], result["active_port"]), started_target)
+                self.assertEqual(
+                    {tool["name"] for tool in result["tools"]},
+                    {"server_health", "list_tools", "open_binary"},
+                )
+                self.assertEqual([(c.host, c.port) for c in CatalogConnection.instances], [started_target])
+
     def test_dispatch_proxy_does_not_retry_post_send_failures(self):
         request = {"jsonrpc": "2.0", "method": "tools/call", "params": {}, "id": 1}
         with patch("ida_pro_mcp.server.http.client.HTTPConnection", _ResponseFailureConnection):

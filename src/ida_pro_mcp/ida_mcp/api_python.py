@@ -102,13 +102,12 @@ class PythonExecResult(TypedDict):
     stderr: str
 
 
-_persisted_locals: dict = {}
+_exec_state: tuple[dict, frozenset[str]] | None = None
 
 
 # ============================================================================
 # Python Evaluation
 # ============================================================================
-
 
 @tool
 @idasync
@@ -118,7 +117,7 @@ def py_eval(
     code: Annotated[str, "Python code"],
     new_locals: Annotated[
         bool,
-        "False (default): reuse the locals namespace from previous py_eval calls, so variables assigned earlier remain visible (Jupyter-like persistence). True: reset and start with a fresh locals namespace.",
+        "Reset the execution namespace before running code. By default, reuse it across calls.",
     ] = False,
     timeout_sec: Annotated[
         float, "IDA execution timeout in seconds (default: 10, maximum: 120)"
@@ -126,15 +125,12 @@ def py_eval(
 ) -> PythonExecResult:
     """Execute Python in IDA context and return result/stdout/stderr.
 
-    Locals persistence (Jupyter-style): the locals namespace persists across
-    calls by default, so variables, imports, and definitions from previous
-    calls stay visible. Pass new_locals=True to reset the stored namespace
-    and start fresh.
-
-    Note: the globals namespace (IDA modules and helpers) is always rebuilt
-    per call; only locals persist. Jupyter-style last-expression return:
-    if the code ends with an expression, its value is returned in "result".
+    Variables, imports, and definitions share one persistent namespace.
+    Pass new_locals=True to reset it to the initial IDA modules and helpers.
+    If the code ends with an expression, its value is returned in result.
     """
+    global _exec_state
+
     # Capture stdout/stderr
     stdout_capture = io.StringIO()
     stderr_capture = io.StringIO()
@@ -145,33 +141,29 @@ def py_eval(
         sys.stdout = stdout_capture
         sys.stderr = stderr_capture
 
-        exec_globals = _make_exec_globals()
-        if new_locals:
-            _persisted_locals.clear()
-        exec_globals.update(_persisted_locals)
-
+        if _exec_state is None or new_locals:
+            exec_namespace = _make_exec_globals()
+            _exec_state = exec_namespace, frozenset(exec_namespace)
+        exec_namespace, context_keys = _exec_state
         result_value = None
-        exec_locals = _persisted_locals
 
         # Parse code with AST to properly handle execution
         try:
             tree = ast.parse(code)
         except SyntaxError:
             # If parsing fails, fall back to direct exec
-            exec(code, exec_globals, exec_locals)
-            exec_globals.update(exec_locals)
-            if "result" in exec_locals:
-                result_value = str(exec_locals["result"])
-            elif exec_locals:
-                last_key = list(exec_locals.keys())[-1]
-                result_value = str(exec_locals[last_key])
+            exec(code, exec_namespace)
+            if "result" in exec_namespace:
+                result_value = str(exec_namespace["result"])
+            else:
+                result_value = _last_user_value(exec_namespace, context_keys)
         else:
             if not tree.body:
                 # Empty code
                 pass
             elif len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr):
                 # Single expression - use eval
-                result_value = str(eval(code, exec_globals))
+                result_value = str(eval(code, exec_namespace))
             elif isinstance(tree.body[-1], ast.Expr):
                 # Multiple statements, last one is an expression (Jupyter-style)
                 # Execute all statements except the last
@@ -179,26 +171,22 @@ def py_eval(
                     exec_tree = ast.Module(body=tree.body[:-1], type_ignores=[])
                     exec(
                         compile(exec_tree, "<string>", "exec"),
-                        exec_globals,
-                        exec_locals,
+                        exec_namespace,
                     )
-                    exec_globals.update(exec_locals)
                 # Eval only the last expression
                 eval_tree = ast.Expression(body=tree.body[-1].value)
                 result_value = str(
-                    eval(compile(eval_tree, "<string>", "eval"), exec_globals)
+                    eval(compile(eval_tree, "<string>", "eval"), exec_namespace)
                 )
             else:
                 # All statements (no trailing expression)
-                exec(code, exec_globals, exec_locals)
-                exec_globals.update(exec_locals)
+                exec(code, exec_namespace)
                 # Return 'result' variable if explicitly set
-                if "result" in exec_locals:
-                    result_value = str(exec_locals["result"])
+                if "result" in exec_namespace:
+                    result_value = str(exec_namespace["result"])
                 # Return last assigned variable
-                elif exec_locals:
-                    last_key = list(exec_locals.keys())[-1]
-                    result_value = str(exec_locals[last_key])
+                else:
+                    result_value = _last_user_value(exec_namespace, context_keys)
 
         # Collect output
         stdout_text = stdout_capture.getvalue()
@@ -223,6 +211,13 @@ def py_eval(
         sys.stderr = old_stderr
 
 
+def _last_user_value(namespace: dict, context_keys: frozenset[str]) -> str | None:
+    for key in reversed(namespace):
+        if key not in context_keys:
+            return str(namespace[key])
+    return None
+
+
 @tool
 @idasync
 @unsafe
@@ -231,9 +226,7 @@ def py_exec_file(
 ) -> PythonExecResult:
     """Execute a Python script file in IDA context and return stdout/stderr.
 
-    Unlike py_eval, this runs the entire file with exec() using a single shared
-    globals dict (no locals split), so top-level definitions are visible to all
-    code in the script. Handles large scripts that would be unwieldy as inline code.
+    The script runs in its own namespace, separate from py_eval.
     """
     if not os.path.isfile(file_path):
         return {"result": "", "stdout": "", "stderr": f"File not found: {file_path}"}

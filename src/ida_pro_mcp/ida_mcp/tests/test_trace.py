@@ -197,33 +197,19 @@ def test_trace_idb_shutdown_flushes_pending_buffer():
 
 
 @test()
-def test_trace_idb_savebase_does_not_flush_pending_buffer():
-    """savebase must not write trace records while IDA is saving the database."""
+def test_trace_idb_savebase_defers_pending_records_until_closebase():
+    """Saving must not write pending trace records; closing must drain them."""
     _reset_trace(batch_records=100)
     try:
         _call_through_registry("server_health", {})
-        backend = trace._state["idb_backend"]
         hook = trace._state["idb_hook"]
-        assert backend is not None
-        assert hook is not None
-        assert _read_stats()["segments"] == 0
 
-        flush_calls = []
-        original_flush = backend.flush
-
-        def counted_flush():
-            flush_calls.append(True)
-            return original_flush()
-
-        backend.flush = counted_flush
         hook.savebase()
+        assert _read_stats()["total_records"] == 0
 
-        assert flush_calls == []
-        assert _read_stats()["segments"] == 0
-
-        backend.flush = original_flush
-        trace.shutdown()
-        assert _read_stats()["segments"] == 1
+        hook.closebase()
+        assert _read_stats()["total_records"] == 1
+        assert [r["tool"] for r in trace.iter_idb_records()] == ["server_health"]
     finally:
         _teardown_trace()
 

@@ -46,6 +46,26 @@ def test_py_eval_stdout_capture():
 
 
 @test()
+def test_py_eval_nested_scopes_share_persistent_namespace():
+    """Generators, functions and lambdas read the same globals across calls."""
+    try:
+        first = py_eval(
+            "shared_value = 3\n"
+            "def read_value():\n    return shared_value\n"
+            "pending = (shared_value for _ in range(2))\n"
+            "(next(pending), read_value(), [(lambda: shared_value)() for _ in range(1)])",
+            new_locals=True,
+        )
+        assert first == {"result": "(3, 3, [3])", "stdout": "", "stderr": ""}
+
+        second = py_eval("shared_value = 7\n(next(pending), read_value())")
+        assert second == {"result": "(7, 7)", "stdout": "", "stderr": ""}
+    finally:
+        reset = py_eval("sorted(set(globals()) & {'shared_value', 'read_value', 'pending'})", new_locals=True)
+    assert reset == {"result": "[]", "stdout": "", "stderr": ""}
+
+
+@test()
 def test_py_eval_stderr_capture():
     """py_eval captures explicit stderr output."""
     code = 'import sys\nsys.stderr.write("warn\\n")\nresult = "done"'
@@ -65,10 +85,14 @@ def test_py_eval_has_access_to_ida_modules_and_helpers():
 
 @test(binary="crackme03.elf")
 def test_py_eval_interrupts_tight_python_loop():
-    """py_eval stops a tight Python loop at its configured deadline."""
-    result = py_eval("while True:\n    pass", timeout_sec=0.1)
-    assert result["result"] == ""
-    assert "Tool timed out after 0.10s" in result["stderr"]
+    """A timeout stops execution without discarding the namespace or breaking later calls."""
+    try:
+        result = py_eval("checkpoint = 42\nwhile True:\n    pass", new_locals=True, timeout_sec=0.1)
+        assert result["result"] == ""
+        assert "Tool timed out after 0.10s" in result["stderr"]
+        assert py_eval("checkpoint + 1") == {"result": "43", "stdout": "", "stderr": ""}
+    finally:
+        py_eval("", new_locals=True)
 
 
 @test()
